@@ -27,10 +27,14 @@ jobs:
             throw "adb 未发现在线设备，检查真机连接与调试授权"
           }
 
-      - name: 准备 Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
+      - name: 检查 Node.js 环境
+        shell: powershell
+        run: |
+          # 自建 runner 已自带 Node.js，不再用 setup-node 每次从 nodejs.org 下载
+          if (-not (Get-Command node -ErrorAction SilentlyContinue)) { throw "runner 上未找到 node，请先安装 Node.js 20+" }
+          if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw "runner 上未找到 npm" }
+          node -v
+          npm -v
 
       - name: 安装 Appium 与 uiautomator2 驱动
         shell: powershell
