@@ -1,0 +1,5 @@
+Appium-Python-Client>=2.10
+pytest>=7.4
+airtest>=1.2.11
+pocoui>=1.0.87
+PyYAML>=6.0

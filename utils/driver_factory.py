@@ -1,0 +1,144 @@
+"""按平台创建 Appium driver 或 Airtest device，启动参数统一来自 config/devices.yaml。"""
+
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG_PATH = ROOT / "config" / "devices.yaml"
+
+PLATFORMS = ("android", "ios", "windows", "linux")
+
+
+def load_devices():
+    if not CONFIG_PATH.exists():
+        raise RuntimeError(f"缺少设备配置 {CONFIG_PATH}")
+    with CONFIG_PATH.open(encoding="utf-8") as fp:
+        return yaml.safe_load(fp) or {}
+
+
+def get_device(platform):
+    devices = load_devices()
+    if platform not in devices:
+        raise RuntimeError(f"config/devices.yaml 缺少 {platform} 段配置")
+    return devices[platform]
+
+
+def _is_placeholder(value):
+    return isinstance(value, str) and "<" in value and ">" in value
+
+
+def _assert_configured(platform, capabilities):
+    missing = [key for key, value in capabilities.items() if _is_placeholder(value)]
+    if missing:
+        raise RuntimeError(
+            f"{platform} 的启动参数未配置：{', '.join(missing)}，请在 config/devices.yaml 填写实际值"
+        )
+
+
+def _port_open(host, port, timeout=1.0):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _preflight_android(capabilities):
+    serial = capabilities.get("appium:deviceName")
+    try:
+        output = subprocess.run(
+            ["adb", "devices"], capture_output=True, text=True, timeout=15, check=False
+        ).stdout
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Android 前置检查失败：adb 不可用（{exc}）") from exc
+    online = [line.split("\t")[0] for line in output.splitlines()[1:] if line.endswith("device")]
+    if not online:
+        raise RuntimeError("Android 前置检查失败：adb devices 没有在线设备")
+    if serial and not _is_placeholder(serial) and serial not in online:
+        raise RuntimeError(
+            f"Android 前置检查失败：配置的 deviceName {serial} 不在线，当前在线 {', '.join(online)}"
+        )
+
+
+def _preflight_ios():
+    if sys.platform != "darwin":
+        raise RuntimeError("iOS 用例只能在 macOS 执行机运行（需要 Xcode 与 WebDriverAgent）")
+
+
+def _preflight_windows(device):
+    winappdriver_url = device.get("winappdriver_url", "http://127.0.0.1:4725")
+    parsed = urlparse(winappdriver_url)
+    port = parsed.port or 4725
+    if not _port_open(parsed.hostname or "127.0.0.1", port):
+        raise RuntimeError(
+            f"Windows 前置检查失败：WinAppDriver 未在 {winappdriver_url} 监听，请先启动 WinAppDriver"
+        )
+
+
+def _preflight_linux():
+    if not os.environ.get("DISPLAY"):
+        raise RuntimeError("Linux 前置检查失败：DISPLAY 未设置，无可用 X11 会话")
+
+
+def preflight(platform, device=None):
+    """前置条件不满足时直接抛出可读错误，不要带着残缺环境继续跑。"""
+    device = device if device is not None else get_device(platform)
+    if platform == "android":
+        _preflight_android(device.get("capabilities") or {})
+    elif platform == "ios":
+        _preflight_ios()
+    elif platform == "windows":
+        _preflight_windows(device)
+    elif platform == "linux":
+        _preflight_linux()
+    else:
+        raise RuntimeError(f"不支持的平台 {platform}，可选 {', '.join(PLATFORMS)}")
+
+
+def _build_options(platform, capabilities):
+    if platform == "android":
+        from appium.options.android import UiAutomator2Options
+
+        return UiAutomator2Options().load_capabilities(capabilities)
+    if platform == "ios":
+        from appium.options.ios import XCUITestOptions
+
+        return XCUITestOptions().load_capabilities(capabilities)
+    if platform == "windows":
+        from appium.options.windows import WindowsOptions
+
+        return WindowsOptions().load_capabilities(capabilities)
+    raise RuntimeError("Linux 无 Appium 驱动，请使用 create_airtest_device")
+
+
+def create_driver(platform):
+    device = get_device(platform)
+    capabilities = device.get("capabilities") or {}
+    preflight(platform, device)
+    _assert_configured(platform, capabilities)
+
+    from appium import webdriver
+
+    return webdriver.Remote(
+        command_executor=device.get("server_url", "http://127.0.0.1:4723"),
+        options=_build_options(platform, capabilities),
+    )
+
+
+def create_airtest_device(platform):
+    """Airtest 侧入口：图像识别兜底与 Linux 场景使用。"""
+    from airtest.core.api import connect_device
+
+    device = get_device(platform)
+    uri = device.get("airtest_uri")
+    if _is_placeholder(uri):
+        raise RuntimeError(f"{platform} 的 airtest_uri 未配置：{uri}")
+    if not uri:
+        raise RuntimeError(f"config/devices.yaml 缺少 {platform}.airtest_uri")
+    return connect_device(uri)

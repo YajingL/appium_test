@@ -1,0 +1,130 @@
+name: Appium Android E2E
+
+# 真机接在自建 Windows runner 上，runner 需带 appium-android 标签
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: appium-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: [self-hosted, Windows, X64, appium-android]
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 前置检查（adb 与在线设备）
+        shell: powershell
+        run: |
+          adb devices -l
+          if (-not (adb devices | Select-String -Pattern "\sdevice$")) {
+            throw "adb 未发现在线设备，检查真机连接与调试授权"
+          }
+
+      - name: 准备 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装 Appium 与 uiautomator2 驱动
+        shell: powershell
+        run: |
+          # 注意：Appium 3.x 的 driver list 输出走 stderr，不能配合 ErrorActionPreference=Stop，
+          # 否则 2>&1 产生的 NativeCommandError 会中断 step，这里统一用 $LASTEXITCODE 判定
+          if (-not (Get-Command appium -ErrorAction SilentlyContinue)) {
+            npm install -g appium
+            if ($LASTEXITCODE -ne 0) { throw "npm install -g appium 失败（退出码 $LASTEXITCODE）" }
+          }
+          appium -v
+          $drivers = appium driver list --installed 2>&1 | Out-String
+          if ($drivers -notmatch 'uiautomator2') {
+            appium driver install uiautomator2
+            if ($LASTEXITCODE -ne 0) { throw "uiautomator2 驱动安装失败（退出码 $LASTEXITCODE）" }
+          }
+          appium driver list --installed 2>&1 | Out-String
+
+      - name: 准备 Python 依赖
+        shell: powershell
+        run: |
+          # airtest / pocoui 依赖 numpy<2，Python 3.14 无可用 wheel，CI 只装 Appium 链路
+          py -3 -m venv .venv-ci
+          if ($LASTEXITCODE -ne 0) { throw "创建虚拟环境失败（退出码 $LASTEXITCODE）" }
+          .\.venv-ci\Scripts\python.exe -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw "升级 pip 失败（退出码 $LASTEXITCODE）" }
+          .\.venv-ci\Scripts\python.exe -m pip install "Appium-Python-Client>=2.10" "pytest>=7.4" "PyYAML>=6.0" `
+            -i https://pypi.tuna.tsinghua.edu.cn/simple --timeout 60
+          if ($LASTEXITCODE -ne 0) { throw "安装 Python 依赖失败（退出码 $LASTEXITCODE）" }
+
+      - name: 启动 Appium Server 并等待就绪
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path reports | Out-Null
+
+          # 上一轮残留的 Appium 会占住 4723，先清掉
+          Get-NetTCPConnection -LocalPort 4723 -State Listen -ErrorAction SilentlyContinue |
+            ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+          Start-Sleep -Seconds 2
+
+          # Appium 起 Android 会话必须有 ANDROID_HOME，缺失时按 adb 位置推断
+          if (-not $env:ANDROID_HOME) {
+            $adbCmd = Get-Command adb -ErrorAction SilentlyContinue
+            if ($adbCmd) {
+              $sdkRoot = Split-Path (Split-Path $adbCmd.Source -Parent) -Parent
+              if (Test-Path (Join-Path $sdkRoot 'platform-tools')) {
+                $env:ANDROID_HOME = $sdkRoot
+                $env:ANDROID_SDK_ROOT = $sdkRoot
+                Write-Host "推断 ANDROID_HOME=$sdkRoot"
+              }
+            }
+          }
+          if (-not $env:ANDROID_HOME) { throw "缺少 ANDROID_HOME，Appium 无法启动 Android 会话" }
+
+          # 脱离当前 step 常驻，日志落到 reports/appium.log
+          $proc = Start-Process -FilePath 'appium.cmd' `
+            -ArgumentList 'server', '-p', '4723', '--log', 'reports/appium.log' `
+            -WindowStyle Hidden -PassThru
+          Write-Host "Appium PID=$($proc.Id)"
+
+          $deadline = (Get-Date).AddSeconds(90)
+          $ready = $false
+          while (-not $ready) {
+            Start-Sleep -Seconds 2
+            try {
+              $status = Invoke-RestMethod -Uri 'http://127.0.0.1:4723/status' -TimeoutSec 5 -ErrorAction Stop
+              $ready = [bool]$status.value.ready
+            } catch {
+              $ready = $false
+            }
+            if (-not $ready -and (Get-Date) -gt $deadline) {
+              throw "Appium 90 秒内未就绪，见 reports/appium.log"
+            }
+          }
+          Write-Host "Appium 已就绪: $(Invoke-RestMethod -Uri 'http://127.0.0.1:4723/status' | ConvertTo-Json -Depth 5 -Compress)"
+
+      - name: 运行 Android 用例
+        shell: powershell
+        run: |
+          .\.venv-ci\Scripts\python.exe -m pytest cases -m android -v `
+            --junit-xml=reports/junit-android.xml
+
+      - name: 上传运行产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appium-android-reports
+          path: reports/
+          if-no-files-found: ignore
+
+      - name: 停止 Appium Server
+        if: always()
+        shell: powershell
+        run: |
+          Get-NetTCPConnection -LocalPort 4723 -State Listen -ErrorAction SilentlyContinue |
+            ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+          Write-Host "4723 已释放"

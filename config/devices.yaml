@@ -1,0 +1,43 @@
+# 设备与启动参数：用例内禁止硬编码，换设备只改这里
+# 值里仍带 <...> 的表示未配置，driver_factory 会直接报错而不是带着占位符启动
+
+android:
+  server_url: http://127.0.0.1:4723
+  airtest_uri: Android://127.0.0.1:5037/A59G015913000124
+  capabilities:
+    "platformName": Android
+    "appium:automationName": UiAutomator2
+    "appium:deviceName": A59G015913000124
+    "appium:appPackage": com.android.settings
+    "appium:appActivity": .HWSettings
+    "appium:noReset": true
+    "appium:forceAppLaunch": true
+    "appium:newCommandTimeout": 120
+
+ios:
+  server_url: http://127.0.0.1:4723
+  airtest_uri: iOS://<udid>
+  capabilities:
+    "platformName": iOS
+    "appium:automationName": XCUITest
+    "appium:deviceName": iPhone 15
+    "appium:platformVersion": 17.5
+    "appium:app": <.app 绝对路径>
+    "appium:noReset": true
+    "appium:newCommandTimeout": 300
+  # 真机在此追加 appium:udid、appium:xcodeOrgId、appium:xcodeSigningId，并把 appium:app 换成已签名的 .ipa
+
+windows:
+  server_url: http://127.0.0.1:4723
+  winappdriver_url: http://127.0.0.1:4725
+  airtest_uri: Windows:///
+  capabilities:
+    "platformName": Windows
+    "appium:automationName": Windows
+    "appium:deviceName": WindowsPC
+    "appium:app": <exe 绝对路径>
+
+# Appium 无官方 Linux 驱动，只用 Airtest
+linux:
+  airtest_uri: Linux://
+  capabilities: {}
