@@ -19,20 +19,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # runner 上的 shell 是 Windows PowerShell 5.1：脚本按 ANSI 解码，
+      # 因此脚本体内的提示语一律用英文，中文只出现在 step 名称里
       - name: 前置检查（adb 与在线设备）
         shell: powershell
         run: |
           adb devices -l
           if (-not (adb devices | Select-String -Pattern "\sdevice$")) {
-            throw "adb 未发现在线设备，检查真机连接与调试授权"
+            throw "No online Android device found; check USB connection and debugging authorization"
           }
 
       - name: 检查 Node.js 环境
         shell: powershell
         run: |
           # 自建 runner 已自带 Node.js，不再用 setup-node 每次从 nodejs.org 下载
-          if (-not (Get-Command node -ErrorAction SilentlyContinue)) { throw "runner 上未找到 node，请先安装 Node.js 20+" }
-          if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw "runner 上未找到 npm" }
+          if (-not (Get-Command node -ErrorAction SilentlyContinue)) { throw "node not found on runner, install Node.js 20+" }
+          if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw "npm not found on runner" }
           node -v
           npm -v
 
@@ -43,13 +45,13 @@ jobs:
           # 否则 2>&1 产生的 NativeCommandError 会中断 step，这里统一用 $LASTEXITCODE 判定
           if (-not (Get-Command appium -ErrorAction SilentlyContinue)) {
             npm install -g appium
-            if ($LASTEXITCODE -ne 0) { throw "npm install -g appium 失败（退出码 $LASTEXITCODE）" }
+            if ($LASTEXITCODE -ne 0) { throw "npm install -g appium failed with exit code $LASTEXITCODE" }
           }
           appium -v
           $drivers = appium driver list --installed 2>&1 | Out-String
           if ($drivers -notmatch 'uiautomator2') {
             appium driver install uiautomator2
-            if ($LASTEXITCODE -ne 0) { throw "uiautomator2 驱动安装失败（退出码 $LASTEXITCODE）" }
+            if ($LASTEXITCODE -ne 0) { throw "uiautomator2 driver install failed with exit code $LASTEXITCODE" }
           }
           appium driver list --installed 2>&1 | Out-String
 
@@ -58,12 +60,12 @@ jobs:
         run: |
           # airtest / pocoui 依赖 numpy<2，Python 3.14 无可用 wheel，CI 只装 Appium 链路
           py -3 -m venv .venv-ci
-          if ($LASTEXITCODE -ne 0) { throw "创建虚拟环境失败（退出码 $LASTEXITCODE）" }
+          if ($LASTEXITCODE -ne 0) { throw "create venv failed with exit code $LASTEXITCODE" }
           .\.venv-ci\Scripts\python.exe -m pip install --upgrade pip
-          if ($LASTEXITCODE -ne 0) { throw "升级 pip 失败（退出码 $LASTEXITCODE）" }
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed with exit code $LASTEXITCODE" }
           .\.venv-ci\Scripts\python.exe -m pip install "Appium-Python-Client>=2.10" "pytest>=7.4" "PyYAML>=6.0" `
             -i https://pypi.tuna.tsinghua.edu.cn/simple --timeout 60
-          if ($LASTEXITCODE -ne 0) { throw "安装 Python 依赖失败（退出码 $LASTEXITCODE）" }
+          if ($LASTEXITCODE -ne 0) { throw "install python deps failed with exit code $LASTEXITCODE" }
 
       - name: 启动 Appium Server 并等待就绪
         shell: powershell
@@ -71,8 +73,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path reports | Out-Null
 
           # 上一轮残留的 Appium 会占住 4723，先清掉
-          Get-NetTCPConnection -LocalPort 4723 -State Listen -ErrorAction SilentlyContinue |
-            ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+          # 注意：PowerShell 5.1 不支持行尾管道续行，管道必须写在同一行
+          Get-NetTCPConnection -LocalPort 4723 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
           Start-Sleep -Seconds 2
 
           # Appium 起 Android 会话必须有 ANDROID_HOME，缺失时按 adb 位置推断
@@ -83,11 +85,11 @@ jobs:
               if (Test-Path (Join-Path $sdkRoot 'platform-tools')) {
                 $env:ANDROID_HOME = $sdkRoot
                 $env:ANDROID_SDK_ROOT = $sdkRoot
-                Write-Host "推断 ANDROID_HOME=$sdkRoot"
+                Write-Host "inferred ANDROID_HOME=$sdkRoot"
               }
             }
           }
-          if (-not $env:ANDROID_HOME) { throw "缺少 ANDROID_HOME，Appium 无法启动 Android 会话" }
+          if (-not $env:ANDROID_HOME) { throw "ANDROID_HOME is missing, Appium cannot start an Android session" }
 
           # 脱离当前 step 常驻，日志落到 reports/appium.log
           $proc = Start-Process -FilePath 'appium.cmd' `
@@ -106,16 +108,15 @@ jobs:
               $ready = $false
             }
             if (-not $ready -and (Get-Date) -gt $deadline) {
-              throw "Appium 90 秒内未就绪，见 reports/appium.log"
+              throw "Appium was not ready within 90s, see reports/appium.log"
             }
           }
-          Write-Host "Appium 已就绪: $(Invoke-RestMethod -Uri 'http://127.0.0.1:4723/status' | ConvertTo-Json -Depth 5 -Compress)"
+          Write-Host "Appium is ready: $(Invoke-RestMethod -Uri 'http://127.0.0.1:4723/status' | ConvertTo-Json -Depth 5 -Compress)"
 
       - name: 运行 Android 用例
         shell: powershell
         run: |
-          .\.venv-ci\Scripts\python.exe -m pytest cases -m android -v `
-            --junit-xml=reports/junit-android.xml
+          .\.venv-ci\Scripts\python.exe -m pytest cases -m android -v --junit-xml=reports/junit-android.xml
 
       - name: 上传运行产物
         if: always()
@@ -129,6 +130,5 @@ jobs:
         if: always()
         shell: powershell
         run: |
-          Get-NetTCPConnection -LocalPort 4723 -State Listen -ErrorAction SilentlyContinue |
-            ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
-          Write-Host "4723 已释放"
+          Get-NetTCPConnection -LocalPort 4723 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+          Write-Host "port 4723 released"
