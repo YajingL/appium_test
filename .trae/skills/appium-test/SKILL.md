@@ -24,13 +24,15 @@ description: 用 Appium 与 Airtest 编写并运行 Android、iOS、Windows、Li
 appium_test/
 ├── .trae/skills/appium-test/         # 本技能：SKILL.md + scripts + references
 ├── config/devices.yaml               # 设备与启动参数，换设备只改这里
-├── utils/driver_factory.py           # 按平台返回 Appium driver / Airtest device，含前置校验
-├── utils/device_actions.py           # 设备级操作，如蓝牙、WiFi、飞行模式
-├── pages/<平台>/                     # 页面对象，一屏一文件
+├── utils/driver_factory.py           # 唯一 driver 出口：按平台返回 Appium driver / Airtest device，含前置校验
+├── platforms/<平台>/ui.py            # 该平台 UI 级操作（元素定位、图像识别、页面动作）
+├── platforms/<平台>/device.py        # 该平台设备级操作（蓝牙、WLAN 等系统接口）
 ├── cases/                            # pytest 用例，test_<平台>_<模块>.py
 ├── assets/                           # Airtest 模板图，仅此目录放图片
 └── reports/                          # 产物，勿提交
 ```
+
+driver 只从 `utils/driver_factory.py` 取，不在用例里直接 `webdriver.Remote`。各平台差异明显，不集中到公共工具里：UI 级放 `platforms/<平台>/ui.py`，设备级放 `platforms/<平台>/device.py`，四个平台各一套，互不引用。
 
 ```bash
 pip install -r requirements.txt
@@ -54,6 +56,13 @@ Airtest 连接串：`Android://127.0.0.1:5037/<serial>`、`iOS://<udid>`、`Wind
 
 ## UI 级操作
 
+每个平台在 `platforms/<平台>/ui.py` 里实现自己的页面对象，构造时传入 driver（由 `utils.driver_factory.create_driver` 创建）。
+
+- Android：`SettingsScreen` 用 xpath 文本定位，滚动用 `mobile: swipeGesture`（`driver.swipe` 已废弃），`open()` 用 `mobile: startActivity`（客户端 6.x 未暴露 `start_activity`）。
+- iOS：`IosScreen` 用 `accessibility_id`，其次 `-ios predicate string`。
+- Windows：`WindowsScreen` 用 `name` / `automation_id`。
+- Linux：`LinuxScreen` 包 Airtest device，`assets/linux_<页面>_<元素>.png` 做图像识别。
+
 定位优先 `id` / `accessibility_id`，其次 xpath 中稳定文本，禁止绝对层级与坐标。交互前显式等待：Appium 用 `WebDriverWait` + `expected_conditions`，Airtest 先 `exists()` / `wait()` 再 `touch()`。`sleep` 只在确有动画余量时用且不超过 1 秒并注释原因。
 
 图像识别是兜底：WebView、自绘控件、跨进程弹窗取不到控件树时才用。模板图放 `assets/`，命名 `<平台>_<页面>_<元素>.png`，分辨率与目标设备一致；识别阈值默认 0.8，失败时先把当前截图存 `reports/` 再判定。
@@ -62,13 +71,25 @@ Airtest 连接串：`Android://127.0.0.1:5037/<serial>`、`iOS://<udid>`、`Wind
 
 ## 设备级操作
 
-设备级状态（蓝牙、WiFi、飞行模式、定位、亮度、时间）走系统接口，不点 UI 开关。实现放 `utils/device_actions.py`，按平台分发，函数签名统一为 `set_bluetooth(platform, enable)` 这类形式，内部读 `config/devices.yaml` 取 serial。
+设备级状态（蓝牙、WLAN、飞行模式、定位、亮度、时间）走系统接口，不点 UI 开关。实现在 `platforms/<平台>/device.py`，函数签名各平台自定但语义一致：`get_bluetooth()` / `set_bluetooth(enable)` / `get_wlan()` / `set_wlan(enable)`。
 
-- Android 命令形如 `adb -s <serial> shell svc bluetooth enable`，权限不足时回退 `cmd bluetooth_manager` 或 `settings put`，并把实际生效的通道写进日志。
-- iOS 模拟器只能改 `simctl` 暴露的能力；蓝牙此类无接口，直接报「该平台不支持脚本化」，不要伪造成功。
-- Windows 用 PowerShell 改服务与设备状态，需要管理员权限时先报错退出而不是静默失败。
+- Android：`CHANNELS` 表按通道优先级排列，先 `cmd bluetooth_manager` / `cmd wifi set-wifi-enabled enabled|disabled`，回读不符再回退 `svc`；回读统一 `settings get global <key>`，注意 `cmd wifi` 的取值是 `enabled` / `disabled` 而非 `enable` / `disable`。
+- iOS 模拟器只做 `simctl` 真实支持的能力（boot、privacy grant、status_bar），蓝牙与 WLAN 直接抛 `NotImplementedError`，不要伪造成功。
+- Windows 用 PowerShell 改 `bthserv` 服务与 `netsh interface`，需要管理员权限时先报错退出而不是静默失败。
+- Linux 用 `rfkill` / `bluetoothctl` / `nmcli`，回读 `rfkill list bluetooth` 与 `nmcli radio wifi`。
 
-改完状态要回读校验（如 `adb shell settings get global bluetooth_on`），并在用例结束的 fixture 里恢复原值。
+所有 `set_*` 必须回读校验并通过返回值反映最终状态，用例结束的 fixture 里恢复原值。
+
+## 两条基准用例
+
+新增平台或换设备时先跑这两条，能覆盖设备级与 UI 级两条链路：
+
+| 用例 | 覆盖 | 关键断言 |
+| --- | --- | --- |
+| `cases/test_android_device_toggle.py` | 设备级：蓝牙与 WLAN 关→开往返 | 每步 `set_*` 返回值与 `get_*` 回读都等于目标值，`finally` 恢复原状态 |
+| `cases/test_android_ui_settings.py` | UI 级：进入设置、下拉找「关于手机」、点击、截图 | 条目可见且点击成功，截图落盘且非空，前台包名仍是设置应用 |
+
+设备级用例不依赖 Appium 会话（不请求 `driver` fixture）；UI 级用例通过 `driver` fixture 拿会话，页面对象由 `platforms/android/ui.py` 提供。照这两条的模式为其余平台补用例，marker 换成对应平台。
 
 ## 执行
 
