@@ -157,8 +157,9 @@ python .trae/skills/appium-test/scripts/notify.py --summary reports/summary.json
 
 脚本契约：
 
+- `cases/conftest.py` 在整轮 pytest 结束时写 `reports/results.json`（含 platform/category/level/status/reason/evidence）并自动调用 `build_report.py` 重建 `reports/report.html` 与 `reports/summary.json`，因此报告始终对应当前这一轮结果；`python` 直接跑用例或中途 Ctrl+C 不会刷新报告。
 - `collect_logs.py` 写 `reports/logs/<平台>_<设备>_<类型>.txt` 与 `reports/logs/summary.json`，每项含 `platform`、`device`、`log_file`、`crash_count`、`crashes`，不可用时写 `skipped` 及原因。Android 的 `crash_count` 取 `logcat -b crash`，全量 logcat 只作上下文留档，不参与计数。
-- `build_report.py` 读 `reports/junit-*.xml` 与 `reports/logs/summary.json`，写 `reports/summary.json`（`totals`、`platforms`、`failures`、`logs`、`report`）与 `reports/report.html`。
+- `build_report.py` 读 `reports/results.json` 与 `reports/logs/summary.json`，写 `reports/summary.json`（`totals`、`groups`、`failures`、`logs`、`report`）与 `reports/report.html`；有失败时报告里必带失败原因与证据路径。
 - `notify.py` 只读 `reports/summary.json`，缺 webhook 时打印将发送的正文并退出 0，网络失败退出 1 且不回滚报告。
 
 失败用例必须出现在通知正文里，含用例名与首行错误信息；日志里 `crash_count` 大于 0 时在正文顶部标注设备与崩溃条数。

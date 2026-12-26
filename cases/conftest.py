@@ -2,6 +2,8 @@
 
 import json
 import pathlib
+import subprocess
+import sys
 
 import pytest
 
@@ -172,9 +174,12 @@ def pytest_runtest_makereport(item, call):
     )
 
 
+BUILD_REPORT = ROOT / ".trae" / "skills" / "appium-test" / "scripts" / "build_report.py"
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _dump_results():
-    """整轮结束后落一份结构化结果，供 build_report.py 按平台/类别/等级聚合。"""
+    """整轮结束后落结构化结果并自动重建报告，避免报告停留在上一轮结果。"""
     yield
     if not _RESULTS:
         return
@@ -182,3 +187,11 @@ def _dump_results():
     (REPORTS / "results.json").write_text(
         json.dumps(_RESULTS, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    if BUILD_REPORT.exists():
+        subprocess.run(
+            [sys.executable, str(BUILD_REPORT), "--reports", str(REPORTS)],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+        )
