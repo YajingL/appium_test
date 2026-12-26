@@ -21,12 +21,17 @@ android:
   capabilities:
     "platformName": Android
     "appium:automationName": UiAutomator2
-    "appium:deviceName": A59G015913000124
     "appium:appPackage": com.android.settings
     "appium:appActivity": .HWSettings
     "appium:noReset": true
     "appium:forceAppLaunch": true
     "appium:newCommandTimeout": 120
+  # 设备清单：可配多台，当前 adb 能识别几台就跑几台，不在线的自动跳过；serial 即 SN
+  # 某台设备需要不同启动参数时，在该设备下写 capabilities 覆盖平台公共值
+  devices:
+    - serial: A59G015913000124
+    - serial: PHONE_SN_2   # 换成第二台真实 SN；未连接时自动跳过，不会进入执行与报告
+    - serial: PHONE_SN_3   # 换成第三台真实 SN；未连接时自动跳过
 
 ios:
   server_url: http://127.0.0.1:4723
@@ -40,6 +45,9 @@ ios:
     "appium:noReset": true
     "appium:newCommandTimeout": 300
   # 真机在此追加 appium:udid、appium:xcodeOrgId、appium:xcodeSigningId，并把 appium:app 换成已签名的 .ipa
+  # 多台 iOS 设备时同样用 devices 列表：- serial: <udid>，并在该项 capabilities 里写 appium:udid
+  # devices:
+  #   - serial: <udid>
 
 windows:
   server_url: http://127.0.0.1:4723
@@ -50,6 +58,7 @@ windows:
     "appium:automationName": Windows
     "appium:deviceName": WindowsPC
     "appium:app": <exe 绝对路径>
+  # Windows / Linux 单机执行：不写 devices 时按本机处理；多机可用 devices 列表 + 各自 server_url
 
 # Appium 无官方 Linux 驱动，只用 Airtest
 linux:

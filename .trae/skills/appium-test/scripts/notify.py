@@ -23,7 +23,7 @@ def build_message(summary):
 
     for group in summary.get("groups", []):
         lines.append(
-            f"- {group['platform']} {group['category_label']}测试 {group['level_label']}："
+            f"- {group['platform']} {group.get('serial', 'local')} {group['category_label']}测试 {group['level_label']}："
             f"共 {group['tests']} 条，失败 {group['failed']}，成功率 {group['pass_rate']}%"
         )
 
@@ -43,7 +43,8 @@ def build_message(summary):
         lines.append("失败用例：")
         for case in failures[:10]:
             lines.append(
-                f"- [{case['platform']}] {case['category_label']}测试 {case['level_label']} {case['name']}"
+                f"- [{case['platform']} / {case.get('serial', 'local')}] {case['category_label']}测试 "
+                f"{case['level_label']} {case['name']}"
             )
             lines.append(f"  失败原因：{(case.get('reason') or '未记录')[:200]}")
             evidence = "、".join(case.get("evidence") or []) or "无"

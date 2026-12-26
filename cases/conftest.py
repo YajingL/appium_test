@@ -1,13 +1,20 @@
 """平台 fixture、类别与等级标记解析、失败证据留存、JUnit 属性写入。"""
 
 import json
+import os
 import pathlib
 import subprocess
 import sys
 
 import pytest
 
-from utils.driver_factory import create_airtest_device, create_driver
+from utils.driver_factory import (
+    create_airtest_device,
+    create_driver,
+    current_serial,
+    online_serials,
+    set_current_serial,
+)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 REPORTS = ROOT / "reports"
@@ -38,6 +45,38 @@ def level_of(node):
 @pytest.fixture()
 def platform(request):
     return platform_of(request.node)
+
+
+def pytest_generate_tests(metafunc):
+    """按当前在线设备把每条用例展开成多份：配置 3 台、只识别到 2 台时就只跑这 2 台。"""
+    if "serial" not in metafunc.fixturenames:
+        return
+    platform = platform_of(metafunc.definition)
+    serials = online_serials(platform)
+    if not serials:
+        # 没有在线设备时退回配置第一台，让 preflight 给出明确的缺设备错误
+        serials = [current_serial(platform)]
+    metafunc.parametrize("serial", serials)
+
+
+@pytest.fixture()
+def serial(request, platform):
+    return getattr(request, "param", None) or current_serial(platform)
+
+
+@pytest.fixture(autouse=True)
+def _device_context(platform, serial):
+    """把当前用例绑定到具体设备 SN，device.py / ui.py 读取的都是这台设备。"""
+    set_current_serial(platform, serial)
+    yield
+
+
+def pytest_collection_modifyitems(items):
+    """配合 pytest-xdist：同一台设备的用例分到同一 worker，多设备并行互不干扰。"""
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        if callspec and callspec.params.get("serial"):
+            item.add_marker(pytest.mark.xdist_group(str(callspec.params["serial"])))
 
 
 @pytest.fixture()
@@ -97,9 +136,9 @@ def _android_state():
     return "\n".join(parts)
 
 
-def _save_evidence(item, platform, name):
-    """失败时落截图、控件树、设备状态，返回已落盘的相对路径列表。"""
-    out_dir = REPORTS / platform
+def _save_evidence(item, platform, serial, name):
+    """失败时落截图、控件树、设备状态，按平台 + 设备 SN 分目录，返回相对路径列表。"""
+    out_dir = REPORTS / platform / serial
     out_dir.mkdir(parents=True, exist_ok=True)
     saved = []
 
@@ -169,10 +208,12 @@ def pytest_runtest_makereport(item, call):
         }
     except BaseException:  # 标记不合法已由 fixture 报错，这里不再重复失败
         return
+    callspec = getattr(item, "callspec", None)
+    meta["serial"] = (callspec.params.get("serial") if callspec else None) or current_serial(meta["platform"])
 
     evidence = []
     if report.failed:
-        evidence = _save_evidence(item, meta["platform"], item.name)
+        evidence = _save_evidence(item, meta["platform"], meta["serial"], item.name)
     status = "passed" if report.passed else "skipped" if report.skipped else "failed"
     detail = (report.longreprtext or "").strip()
     _RESULTS.append(
@@ -192,15 +233,21 @@ BUILD_REPORT = ROOT / ".trae" / "skills" / "appium-test" / "scripts" / "build_re
 
 @pytest.fixture(scope="session", autouse=True)
 def _dump_results():
-    """整轮结束后落结构化结果并自动重建报告，避免报告停留在上一轮结果。"""
+    """整轮结束后按设备 SN 分别落结构化结果并自动重建报告（多设备并行时各写各的文件）。"""
     yield
     if not _RESULTS:
         return
     REPORTS.mkdir(parents=True, exist_ok=True)
-    (REPORTS / "results.json").write_text(
-        json.dumps(_RESULTS, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    if BUILD_REPORT.exists():
+    by_serial = {}
+    for row in _RESULTS:
+        by_serial.setdefault(row.get("serial") or "local", []).append(row)
+    for serial, rows in by_serial.items():
+        safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in serial)
+        (REPORTS / f"results_{safe}.json").write_text(
+            json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    if BUILD_REPORT.exists() and not os.environ.get("PYTEST_XDIST_WORKER"):
+        # 多设备并行（pytest -n）时各 worker 只写自己的 results 文件，报告由 build_report.py 统一合并重建
         subprocess.run(
             [sys.executable, str(BUILD_REPORT), "--reports", str(REPORTS)],
             capture_output=True,

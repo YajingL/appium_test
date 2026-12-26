@@ -26,7 +26,68 @@ def get_device(platform):
     devices = load_devices()
     if platform not in devices:
         raise RuntimeError(f"config/devices.yaml 缺少 {platform} 段配置")
-    return devices[platform]
+    config = dict(devices[platform])
+    serial = current_serial(platform)
+    capabilities = dict(config.get("capabilities") or {})
+    for entry in configured_devices(platform):
+        if entry["serial"] == serial:
+            capabilities.update(entry.get("capabilities") or {})
+            # 设备级字段（如自己的 server_url）覆盖平台公共值
+            for key, value in entry.items():
+                if key not in ("capabilities", "serial"):
+                    config[key] = value
+            break
+    if platform == "android":
+        capabilities["appium:deviceName"] = serial
+    elif platform == "ios" and serial != "local":
+        capabilities.setdefault("appium:udid", serial)
+    config["capabilities"] = capabilities
+    config["serial"] = serial
+    return config
+
+
+# ---------- 多设备：配置清单、在线识别、当前执行设备 ----------
+
+_CURRENT = {}
+
+
+def configured_devices(platform):
+    """该平台配置的设备清单。未写 devices 列表时按单机处理（serial 取 deviceName / udid，否则 local）。"""
+    devices = load_devices()
+    if platform not in devices:
+        raise RuntimeError(f"config/devices.yaml 缺少 {platform} 段配置")
+    entries = devices[platform].get("devices")
+    if entries:
+        return [dict(entry) for entry in entries]
+    capabilities = devices[platform].get("capabilities") or {}
+    serial = capabilities.get("appium:deviceName") or capabilities.get("appium:udid") or "local"
+    return [{"serial": serial}]
+
+
+def current_serial(platform):
+    """当前用例正在操作的设备 SN，未指定时取配置清单第一台。"""
+    return _CURRENT.get(platform) or configured_devices(platform)[0]["serial"]
+
+
+def set_current_serial(platform, serial):
+    if serial:
+        _CURRENT[platform] = serial
+
+
+def online_serials(platform):
+    """当前真正在线、可执行的设备 SN。Android 以 adb devices 为准；其它平台按配置清单返回。"""
+    entries = configured_devices(platform)
+    if platform != "android":
+        return [entry["serial"] for entry in entries]
+    try:
+        proc = subprocess.run(
+            ["adb", "devices"], capture_output=True, text=True, errors="replace", timeout=15, check=False
+        )
+        output = proc.stdout or ""
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return []
+    online = {line.split("\t")[0] for line in output.splitlines()[1:] if line.endswith("device")}
+    return [entry["serial"] for entry in entries if entry["serial"] in online]
 
 
 def _is_placeholder(value):

@@ -7,6 +7,8 @@ description: 用 Appium 与 Airtest 编写并运行 Android、iOS、Windows、Li
 
 两套引擎互补：Appium 走控件树（Android、iOS、Windows），Airtest 走图像识别与取不到控件树的场景（四平台）。UI 级操作与设备级操作严格分层，设备级一律走系统接口，不模拟点击开关。
 
+多设备：同一平台可配置多台设备，只执行当前在线可识别的 SN，未连接的自动跳过；多台同时跑用 pytest-xdist 并行，同设备用例固定同一 worker；结果、故障截图、故障日志全部按设备 SN 分别呈现与落盘。
+
 ## 分工原则
 
 | 平台 | UI 级首选 | 设备级通道 | 备选 |
@@ -52,6 +54,22 @@ iOS 需 macOS 执行机 + Xcode；Windows 需 WinAppDriver 与开发者模式；
 ## 启动参数
 
 统一从 `config/devices.yaml` 读取，用例内禁止硬编码 serial、udid、包名、bundle id、exe 路径。`appium:noReset` 为 true 时补 `appium:forceAppLaunch: true`，否则应用已在后台时不会真正拉起。iOS 真机追加 `udid`、`xcodeOrgId`、`xcodeSigningId`，`newCommandTimeout` 取 300。
+
+多设备配置：平台段的 `capabilities` 是公共模板，`devices` 列表逐台写 `serial`，差异项写在该设备的 `capabilities` 里覆盖（如 iOS 的 `appium:udid`、不同 `server_url`）：
+
+```yaml
+android:
+  server_url: http://127.0.0.1:4723
+  capabilities: {appium:platformName: Android, appium:automationName: UiAutomator2}
+  devices:
+    - serial: A59G015913000124
+    - serial: PHONE_SN_2   # 未连接时自动跳过
+    - serial: PHONE_SN_3
+```
+
+- `driver_factory.online_serials(platform)` 用 `adb devices` 过滤出在线设备，只把在线 SN 参数化进用例；配置了 3 台只识别 2 台，就只跑这 2 台，第三台不出现在报告里。
+- `get_device(platform)` 返回「公共模板 + 当前 SN 覆盖」的合并视图并注入 `appium:deviceName`（iOS 注入 `appium:udid`），`device.py` / `ui.py` / `business.py` 无需关心自己在哪台设备上跑。
+- 不写 `devices` 列表的平台（Windows / Linux 单机）回退为单设备，行为与原来一致。
 
 Airtest 连接串：`Android://127.0.0.1:5037/<serial>`、`iOS://<udid>`、`Windows:///`、Linux 用自定义 Device。
 
@@ -147,13 +165,16 @@ pytest cases/android -m functional                   # 某平台的某个类别
 pytest cases/android -m level0                       # 某平台的某个等级
 pytest cases/android -m "functional and level0"      # 类别 + 等级组合
 pytest cases -m "smoke and level0"                   # 跨平台的某类别某等级
+pytest cases/android -m level0 -n 2 --dist loadgroup # 多台在线设备并行（worker 数 = 在线设备数）
 ```
 
 `-m` 可任意组合平台 / 类别 / 等级三组 marker；要精确到单条用例仍用 `-k`。压测前先确认设备在线，稳定性能耗时会改变真实设备状态，本地自检可用 `APPIUM_STRESS_ROUNDS=3` 缩短。
 
+并行约定：`conftest.py` 按在线 SN 参数化用例，并给每条用例打 `xdist_group=<SN>`，`--dist loadgroup` 保证同一台设备的用例在同一 worker 串行执行，不同设备并行互不干扰；`-n` 不超过在线设备数才有意义。并行时各 worker 只写自己的 `reports/results_<SN>.json`，不自动重建报告，跑完后手动执行一次 `build_report.py` 合并（见下文三步）。
+
 用例必须用 `pytest` 执行，不要 `python cases/.../test_xxx.py` 直接跑：`pythonpath = .`（pytest.ini）、marker 校验、`driver` 等 fixture 与结果落盘都依赖 pytest 启动流程，直接跑会报 `ModuleNotFoundError: No module named 'platforms'`。
 
-失败时固定动作：存截图到 `reports/<平台>/<用例名>.png`、导出控件树（`driver.page_source`）、设备级失败补 `reports/<平台>/<用例名>_device_state.txt`，再抛原始异常。不要吞异常，证据路径会写进报告与通知。
+失败时固定动作：存截图到 `reports/<平台>/<SN>/<用例名>.png`、导出控件树（`driver.page_source`）、设备级失败补 `reports/<平台>/<SN>/<用例名>_device_state.txt`，再抛原始异常。不要吞异常，证据路径会写进报告与通知。
 
 ## 跑完三步：日志 → 报告 → 通知
 
@@ -177,9 +198,9 @@ python .trae/skills/appium-test/scripts/notify.py --summary reports/summary.json
 
 脚本契约：
 
-- `cases/conftest.py` 在整轮 pytest 结束时写 `reports/results.json`（含 platform/category/level/status/reason/evidence）并自动调用 `build_report.py` 重建 `reports/report.html` 与 `reports/summary.json`，因此报告始终对应当前这一轮结果；`python` 直接跑用例或中途 Ctrl+C 不会刷新报告。
-- `collect_logs.py` 写 `reports/logs/<平台>_<设备>_<类型>.txt` 与 `reports/logs/summary.json`，每项含 `platform`、`device`、`log_file`、`crash_count`、`crashes`，不可用时写 `skipped` 及原因。Android 的 `crash_count` 取 `logcat -b crash`，全量 logcat 只作上下文留档，不参与计数。
-- `build_report.py` 读 `reports/results.json` 与 `reports/logs/summary.json`，写 `reports/summary.json`（`totals`、`groups`、`failures`、`logs`、`report`）与 `reports/report.html`；有失败时报告里必带失败原因与证据路径。
+- `cases/conftest.py` 在整轮 pytest 结束时按设备 SN 分别写 `reports/results_<SN>.json`（含 platform/serial/category/level/status/reason/evidence）；串行执行时自动调用 `build_report.py` 重建 `reports/report.html` 与 `reports/summary.json`，报告始终对应当前这一轮结果；并行（pytest -n）时 worker 不重建报告，需手动跑一次 `build_report.py`。`python` 直接跑用例或中途 Ctrl+C 不会刷新报告。
+- `collect_logs.py` 对每台在线设备各采一份：`reports/logs/<平台>_<SN>_{logcat,crash,dropbox}.txt` 与 `reports/logs/summary.json`，每项含 `platform`、`device`（SN）、`log_file`、`crash_count`、`crashes`，不可用时写 `skipped` 及原因。Android 的 `crash_count` 取 `logcat -b crash`，全量 logcat 只作上下文留档，不参与计数。
+- `build_report.py` 合并 `reports/results*.json` 与 `reports/logs/summary.json`，按「平台 + 设备 SN + 类别 + 等级」分组，写 `reports/summary.json`（`totals`、`groups`、`failures`、`logs`、`report`）与 `reports/report.html`；报告表格有「设备 SN」列，失败块标题带 SN 并附失败原因与证据路径。
 - `notify.py` 只读 `reports/summary.json`，缺 webhook 时打印将发送的正文并退出 0，网络失败退出 1 且不回滚报告。
 
 失败用例必须出现在通知正文里，含用例名与首行错误信息；日志里 `crash_count` 大于 0 时在正文顶部标注设备与崩溃条数。
@@ -196,5 +217,5 @@ python .trae/skills/appium-test/scripts/notify.py --summary reports/summary.json
 
 - 新用例在目标平台实跑通过，失败路径也覆盖；每条用例都带且只带一个平台、类别、等级 marker。
 - 无硬编码设备参数、坐标、绝对路径；设备级改动已在 fixture 里复原；锁屏 PIN 从配置或环境变量读，不写死在用例里。
-- `collect_logs.py`、`build_report.py`、`notify.py` 三步都跑过，`reports/results.json`、`reports/report.html`、`reports/summary.json` 存在。
+- `collect_logs.py`、`build_report.py`、`notify.py` 三步都跑过，`reports/results_<SN>.json`、`reports/report.html`、`reports/summary.json` 存在，报告分组与失败证据都带设备 SN。
 - `reports/`、`.venv*/` 未被提交。

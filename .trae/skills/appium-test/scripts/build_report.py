@@ -22,11 +22,14 @@ def _label(mapping, key):
 
 
 def load_results(root):
-    """读取 conftest 落盘的 reports/results.json（含平台、类别、等级、失败原因、证据路径）。"""
-    path = root / "results.json"
-    if not path.exists():
-        raise SystemExit(f"{root} 下没有 results.json，先跑 pytest（conftest 会在结束时落盘）")
-    return json.loads(path.read_text(encoding="utf-8"))
+    """读取 conftest 落盘的 reports/results*.json：每台设备一个文件，多设备并行时合并统计。"""
+    paths = sorted(root.glob("results*.json"))
+    if not paths:
+        raise SystemExit(f"{root} 下没有 results*.json，先跑 pytest（conftest 会在结束时落盘）")
+    cases = []
+    for path in paths:
+        cases.extend(json.loads(path.read_text(encoding="utf-8")))
+    return cases
 
 
 def build_html(summary):
@@ -34,7 +37,8 @@ def build_html(summary):
     for group in summary["groups"]:
         bad = " class=\"bad\"" if group["failed"] else ""
         rows.append(
-            f"<tr><td>{escape(group['platform'])}</td><td>{escape(group['category_label'])}</td>"
+            f"<tr><td>{escape(group['platform'])}</td><td>{escape(group['serial'])}</td>"
+            f"<td>{escape(group['category_label'])}</td>"
             f"<td>{escape(group['level_label'])}</td><td>{group['tests']}</td>"
             f"<td>{group['passed']}</td><td{bad}>{group['failed']}</td><td>{group['skipped']}</td>"
             f"<td{bad}>{group['pass_rate']}%</td></tr>"
@@ -44,8 +48,8 @@ def build_html(summary):
     for case in summary["failures"]:
         evidence = "".join(f"<li><code>{escape(path)}</code></li>" for path in case["evidence"]) or "<li>无</li>"
         blocks.append(
-            f"<div class=\"fail\"><h3>[{escape(case['platform'])}] {escape(case['category_label'])}"
-            f"{escape(case['level_label'])}　{escape(case['name'])}</h3>"
+            f"<div class=\"fail\"><h3>[{escape(case['platform'])} / {escape(case.get('serial') or 'local')}] "
+            f"{escape(case['category_label'])}{escape(case['level_label'])}　{escape(case['name'])}</h3>"
             f"<p><b>失败原因</b>　{escape(case.get('reason') or '未记录')}</p>"
             f"<p><b>失败日志与故障截图</b></p><ul>{evidence}</ul>"
             f"<details><summary>完整堆栈</summary><pre>{escape(case['message'])[:2000]}</pre></details></div>"
@@ -76,8 +80,8 @@ pre{{background:#f6f8fa;padding:8px;white-space:pre-wrap}}
 通过 {summary['totals']['passed']}，失败 {summary['totals']['failed']}，
 跳过 {summary['totals']['skipped']}，成功率 {summary['totals']['pass_rate']}%，
 设备日志崩溃 {summary['logs']['crash_total']} 条</p>
-<h2>分平台 / 类别 / 等级结果</h2>
-<table><tr><th>平台</th><th>类别</th><th>等级</th><th>用例</th><th>通过</th><th>失败</th><th>跳过</th><th>成功率</th></tr>
+<h2>分平台 / 设备 SN / 类别 / 等级结果</h2>
+<table><tr><th>平台</th><th>设备 SN</th><th>类别</th><th>等级</th><th>用例</th><th>通过</th><th>失败</th><th>跳过</th><th>成功率</th></tr>
 {''.join(rows)}</table>
 <h2>失败用例（原因 + 证据路径）</h2>
 {''.join(blocks) or "<p>无失败用例</p>"}
@@ -96,10 +100,12 @@ def main():
 
     groups, failures, totals = {}, [], {"tests": 0, "passed": 0, "failed": 0, "skipped": 0}
     for case in cases:
-        key = (case.get("platform", ""), case.get("category", ""), case.get("level", ""))
+        serial = case.get("serial") or "local"
+        case["serial"] = serial
+        key = (case.get("platform", ""), serial, case.get("category", ""), case.get("level", ""))
         stat = groups.setdefault(
             key,
-            {"platform": key[0], "category": key[1], "level": key[2], "tests": 0,
+            {"platform": key[0], "serial": key[1], "category": key[2], "level": key[3], "tests": 0,
              "passed": 0, "failed": 0, "skipped": 0},
         )
         stat["tests"] += 1
@@ -118,7 +124,7 @@ def main():
             failures.append(case)
 
     group_list = []
-    for stat in sorted(groups.values(), key=lambda s: (s["platform"], s["category"], s["level"])):
+    for stat in sorted(groups.values(), key=lambda s: (s["platform"], s["serial"], s["category"], s["level"])):
         executed = max(stat["tests"] - stat["skipped"], 1)
         stat["pass_rate"] = round(stat["passed"] * 100 / executed, 1)
         stat["category_label"] = _label(CATEGORY_LABELS, stat["category"])
@@ -148,7 +154,7 @@ def main():
 
     for group in group_list:
         print(
-            f"{group['platform']} {group['category_label']}测试 {group['level_label']}："
+            f"{group['platform']} {group['serial']} {group['category_label']}测试 {group['level_label']}："
             f"共 {group['tests']} 条，失败 {group['failed']}，成功率 {group['pass_rate']}%"
         )
     print(f"合计 {totals['tests']} 条，失败 {totals['failed']}，成功率 {totals['pass_rate']}%，"
