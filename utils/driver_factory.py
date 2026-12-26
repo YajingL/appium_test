@@ -22,12 +22,12 @@ def load_devices():
         return yaml.safe_load(fp) or {}
 
 
-def get_device(platform):
+def get_device(platform, serial=None):
     devices = load_devices()
     if platform not in devices:
         raise RuntimeError(f"config/devices.yaml 缺少 {platform} 段配置")
     config = dict(devices[platform])
-    serial = current_serial(platform)
+    serial = serial or current_serial(platform)
     capabilities = dict(config.get("capabilities") or {})
     for entry in configured_devices(platform):
         if entry["serial"] == serial:
@@ -74,6 +74,24 @@ def set_current_serial(platform, serial):
         _CURRENT[platform] = serial
 
 
+class use_device:
+    """临时把某平台上下文切到指定 SN（with 语句结束恢复原设备），双机交替操作时使用。"""
+
+    def __init__(self, platform, serial):
+        self.platform = platform
+        self.serial = serial
+        self.previous = None
+
+    def __enter__(self):
+        self.previous = _CURRENT.get(self.platform)
+        set_current_serial(self.platform, self.serial)
+        return get_device(self.platform, self.serial)
+
+    def __exit__(self, *exc):
+        set_current_serial(self.platform, self.previous)
+        return False
+
+
 def online_serials(platform):
     """当前真正在线、可执行的设备 SN。Android 以 adb devices 为准；其它平台按配置清单返回。"""
     entries = configured_devices(platform)
@@ -88,6 +106,24 @@ def online_serials(platform):
         return []
     online = {line.split("\t")[0] for line in output.splitlines()[1:] if line.endswith("device")}
     return [entry["serial"] for entry in entries if entry["serial"] in online]
+
+
+def vendor_of(platform, serial):
+    """设备的厂商标识（honor / oppo 等），用于路由到对应厂商 business；未配置返回 None。"""
+    for entry in configured_devices(platform):
+        if entry["serial"] == serial:
+            return entry.get("vendor")
+    return None
+
+
+def online_by_vendor(platform):
+    """当前在线设备按厂商分组：{vendor: serial}，同一厂商取第一台在线设备。"""
+    result = {}
+    for serial in online_serials(platform):
+        vendor = vendor_of(platform, serial)
+        if vendor and vendor not in result:
+            result[vendor] = serial
+    return result
 
 
 def _is_placeholder(value):
@@ -178,8 +214,9 @@ def _build_options(platform, capabilities):
     raise RuntimeError("Linux 无 Appium 驱动，请使用 create_airtest_device")
 
 
-def create_driver(platform):
-    device = get_device(platform)
+def create_driver(platform, serial=None):
+    """创建指定设备的 Appium driver；serial 不传则用当前上下文设备（双机用例显式传两台 SN）。"""
+    device = get_device(platform, serial)
     capabilities = device.get("capabilities") or {}
     preflight(platform, device)
     _assert_configured(platform, capabilities)

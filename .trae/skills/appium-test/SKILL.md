@@ -28,7 +28,8 @@ appium_test/
 ├── config/devices.yaml               # 设备与启动参数，换设备只改这里
 ├── utils/driver_factory.py           # 唯一 driver 出口：按平台返回 Appium driver / Airtest device，含前置校验
 ├── platforms/<平台>/ui.py            # 通用 UI 能力：拉起、清数据、点击、输入、存在判断、滚动、滑动、截图、图像识别
-├── platforms/<平台>/business.py      # 业务动作：页面导航与业务流，调用 ui.py 与 device.py
+├── platforms/<平台>/business.py      # 业务公共层：for_vendor() 厂商路由、通用导航、基线复位
+├── platforms/<平台>/<vendor>_business.py  # 厂商业务（如 honor_business.py / oppo_business.py）：开关文案、文件路径、应用界面操作
 ├── platforms/<平台>/device.py        # 该平台设备级操作（蓝牙、WLAN 等系统接口）
 ├── cases/                            # pytest 用例，按平台目录分层
 ├── assets/                           # Airtest 模板图，仅此目录放图片
@@ -63,12 +64,16 @@ android:
   capabilities: {appium:platformName: Android, appium:automationName: UiAutomator2}
   devices:
     - serial: A59G015913000124
-    - serial: PHONE_SN_2   # 未连接时自动跳过
-    - serial: PHONE_SN_3
+      vendor: honor
+    - serial: 3B6F4JE910B8YEEC
+      vendor: oppo
+      # shareName: 分享面板里这台设备显示的对端名称，不填则用 SN 匹配
 ```
 
+- `devices` 列表只放基本设备信息：`serial`、`vendor`（honor / oppo，决定 `business.for_vendor()` 路由到哪个厂商模块）、可选 `shareName`、可选 `capabilities` 覆盖。业务文案与文件路径不写进 yaml，放对应 `platforms/android/<vendor>_business.py`。
 - `driver_factory.online_serials(platform)` 用 `adb devices` 过滤出在线设备，只把在线 SN 参数化进用例；配置了 3 台只识别 2 台，就只跑这 2 台，第三台不出现在报告里。
-- `get_device(platform)` 返回「公共模板 + 当前 SN 覆盖」的合并视图并注入 `appium:deviceName`（iOS 注入 `appium:udid`），`device.py` / `ui.py` / `business.py` 无需关心自己在哪台设备上跑。
+- `get_device(platform, serial)` 返回「公共模板 + 指定 SN 覆盖」的合并视图并注入 `appium:deviceName`（iOS 注入 `appium:udid`）；`create_driver(platform, serial)` 可同时为两台设备各建一个 driver，双机用例靠它并行持有两个会话。
+- `device.py` 的设备级函数都接受可选 `serial=`（不传取当前上下文设备）；UI 侧用 `ui.serial_of(driver)` 从会话反解 SN，双机操作时 adb 不会打错设备。
 - 不写 `devices` 列表的平台（Windows / Linux 单机）回退为单设备，行为与原来一致。
 
 Airtest 连接串：`Android://127.0.0.1:5037/<serial>`、`iOS://<udid>`、`Windows:///`、Linux 用自定义 Device。
@@ -165,8 +170,11 @@ pytest cases/android -m functional                   # 某平台的某个类别
 pytest cases/android -m level0                       # 某平台的某个等级
 pytest cases/android -m "functional and level0"      # 类别 + 等级组合
 pytest cases -m "smoke and level0"                   # 跨平台的某类别某等级
+pytest cases/android -m "functional and level2"      # 双机互传：honor + oppo 同时在线才执行，缺一台自动 skip
 pytest cases/android -m level0 -n 2 --dist loadgroup # 多台在线设备并行（worker 数 = 在线设备数）
 ```
+
+多机协同用例（如 `cases/android/test_functional_level2.py` 双机互传）打 `multi_device` marker：不按 SN 参数化、一轮只跑一次，conftest 的自动基线复位对它不生效，由用例按 SN 逐台复位；双机 driver 用 `create_driver("android", serial=...)` 分别创建，失败时两台各存一份截图与控件树到 `reports/android/<SN>/`。荣耀端链路（荣耀分享开关、图库分享面板）已实测；OPPO 端的开关文案、接收按钮与接收目录需在 OPPO 真机联调后校准 `oppo_business.py` 的常量。
 
 `-m` 可任意组合平台 / 类别 / 等级三组 marker；要精确到单条用例仍用 `-k`。压测前先确认设备在线，稳定性能耗时会改变真实设备状态，本地自检可用 `APPIUM_STRESS_ROUNDS=3` 缩短。
 

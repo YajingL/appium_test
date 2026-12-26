@@ -23,17 +23,22 @@ CHANNELS = {
 }
 
 
-def serial():
+def _current_serial():
     value = (get_device("android").get("capabilities") or {}).get("appium:deviceName")
     if not value:
         raise RuntimeError("config/devices.yaml 缺少 android 的 appium:deviceName")
     return value
 
 
-def adb(*args):
+def serial():
+    """当前上下文设备 SN；双机用例里请给各操作显式传 serial，不要依赖全局上下文。"""
+    return _current_serial()
+
+
+def adb(*args, serial=None):
     # 必须显式按 UTF-8 解码：dumpsys 输出含中文（厂商 ROM），默认按系统 GBK 解码会抛 UnicodeDecodeError 并让 stdout 变成 None
     proc = subprocess.run(
-        ["adb", "-s", serial(), *args],
+        ["adb", "-s", serial or _current_serial(), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -61,66 +66,69 @@ def configured_pin():
     return os.environ.get("APPIUM_ANDROID_PIN") or str(get_device("android").get("lockscreenPin") or "")
 
 
-def _read(key):
-    return adb("shell", "settings", "get", "global", key).strip() == "1"
+def _read(key, serial=None):
+    return adb("shell", "settings", "get", "global", key, serial=serial).strip() == "1"
 
 
-def _apply(key, enable):
-    """按通道优先级逐个尝试，任一回读生效即返回，全部失败才报错。"""
+def _apply(key, enable, serial=None):
+    """按通道优先级逐个尝试：开关生效有延迟，每条通道后最多轮询回读 3 秒，仍不生效再换通道。"""
     for command in CHANNELS[key]["on" if enable else "off"]:
-        adb("shell", *command)
-        if _read(key) == enable:
-            return enable
-    raise RuntimeError(f"{key} 未生效，期望 {enable}，实际 {_read(key)}")
+        adb("shell", *command, serial=serial)
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            if _read(key, serial) == enable:
+                return enable
+            time.sleep(0.5)
+    raise RuntimeError(f"{key} 未生效，期望 {enable}，实际 {_read(key, serial)}")
 
 
-def get_bluetooth():
-    return _read("bluetooth_on")
+def get_bluetooth(serial=None):
+    return _read("bluetooth_on", serial)
 
 
-def set_bluetooth(enable):
-    return _apply("bluetooth_on", enable)
+def set_bluetooth(enable, serial=None):
+    return _apply("bluetooth_on", enable, serial)
 
 
-def get_wlan():
-    return _read("wifi_on")
+def get_wlan(serial=None):
+    return _read("wifi_on", serial)
 
 
-def set_wlan(enable):
-    return _apply("wifi_on", enable)
+def set_wlan(enable, serial=None):
+    return _apply("wifi_on", enable, serial)
 
 
 # ---------- 冒烟：亮灭屏、回到桌面 ----------
 
-def is_screen_on():
-    output = adb("shell", "dumpsys", "power")
+def is_screen_on(serial=None):
+    output = adb("shell", "dumpsys", "power", serial=serial)
     for line in output.splitlines():
         if line.strip().startswith("mWakefulness="):
             return "Awake" in line
     raise RuntimeError("dumpsys power 未返回 mWakefulness")
 
 
-def screen_on():
-    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-    return is_screen_on()
+def screen_on(serial=None):
+    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP", serial=serial)
+    return is_screen_on(serial)
 
 
-def screen_off():
-    adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
-    return is_screen_on()
+def screen_off(serial=None):
+    adb("shell", "input", "keyevent", "KEYCODE_SLEEP", serial=serial)
+    return is_screen_on(serial)
 
 
-def current_focus():
-    output = adb("shell", "dumpsys", "window")
+def current_focus(serial=None):
+    output = adb("shell", "dumpsys", "window", serial=serial)
     for line in output.splitlines():
         if "mCurrentFocus" in line:
             return line.split("mCurrentFocus=")[-1].strip()
     return ""
 
 
-def press_home():
-    adb("shell", "input", "keyevent", "KEYCODE_HOME")
-    return current_focus()
+def press_home(serial=None):
+    adb("shell", "input", "keyevent", "KEYCODE_HOME", serial=serial)
+    return current_focus(serial)
 
 
 # ---------- 性能：启动耗时 ----------
@@ -140,25 +148,25 @@ def launch_app(package, activity, cold=True):
     raise RuntimeError(f"am start -W 未返回耗时：{output.strip()[:200]}")
 
 
-def is_locked():
-    return "NotificationShade" in current_focus()
+def is_locked(serial=None):
+    return "NotificationShade" in current_focus(serial)
 
 
-def unlock(pin=None):
+def unlock(pin=None, serial=None):
     """唤醒并解锁；有 PIN 时自动输入。返回是否已解锁。"""
-    if not is_screen_on():
-        screen_on()
-    adb("shell", "wm", "dismiss-keyguard")
-    adb("shell", "cmd", "statusbar", "collapse")
-    if not is_locked():
+    if not is_screen_on(serial):
+        screen_on(serial)
+    adb("shell", "wm", "dismiss-keyguard", serial=serial)
+    adb("shell", "cmd", "statusbar", "collapse", serial=serial)
+    if not is_locked(serial):
         return True
     pin = pin if pin is not None else configured_pin()
     if not pin:
         return False
-    adb("shell", "input", "text", str(pin))
-    adb("shell", "input", "keyevent", "KEYCODE_ENTER")
+    adb("shell", "input", "text", str(pin), serial=serial)
+    adb("shell", "input", "keyevent", "KEYCODE_ENTER", serial=serial)
     for _ in range(10):
-        if not is_locked():
+        if not is_locked(serial):
             return True
         time.sleep(1)
     return False

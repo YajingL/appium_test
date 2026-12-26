@@ -2,7 +2,7 @@
 
 import pytest
 
-from platforms.android import business, device
+from platforms.android import business, device, honor_business
 from utils.driver_factory import get_device
 
 pytestmark = [pytest.mark.android, pytest.mark.functional, pytest.mark.level1]
@@ -57,30 +57,30 @@ def test_android_settings_about_phone(driver):
 
 def test_android_honor_car_first_agree(driver):
     """首次同意荣耀车辆服务：设置 -> 更多连接 -> 荣耀车联 -> 同意 -> 确定。"""
-    business.open_honor_car_from_settings(driver)
-    assert business.agreement_visible(driver, timeout=10), "首次进入荣耀车联未出现用户协议弹窗"
+    honor_business.open_honor_car_from_settings(driver)
+    assert honor_business.agreement_visible(driver, timeout=10), "首次进入荣耀车联未出现用户协议弹窗"
 
-    clicked = business.agree_honor_car_service(driver)
+    clicked = honor_business.agree_honor_car_service(driver)
     assert "同意" in clicked, f"未点到「同意」按钮：{clicked}"
-    assert not business.agreement_visible(driver), "点击同意后协议弹窗仍在"
+    assert not honor_business.agreement_visible(driver), "点击同意后协议弹窗仍在"
 
 
 def test_android_honor_car_revoke_service(driver):
     """注销荣耀车联服务：右上角三个点 -> 设置 -> 关于 -> 停止荣耀车联服务 -> 确认。"""
-    button = business.revoke_honor_car_service(driver)
-    assert button in business.STOP_SERVICE_CONFIRM, f"注销确认按钮异常：{button}"
+    button = honor_business.revoke_honor_car_service(driver)
+    assert button in honor_business.STOP_SERVICE_CONFIRM, f"注销确认按钮异常：{button}"
 
-    business.launch_honor_car(driver)
-    assert business.agreement_visible(driver, timeout=10), "注销后荣耀车联服务未停止（重新进入未要求同意）"
+    honor_business.launch_honor_car(driver)
+    assert honor_business.agreement_visible(driver, timeout=10), "注销后荣耀车联服务未停止（重新进入未要求同意）"
 
 
 def test_android_honor_car_requires_agree_again_after_revoke(driver):
     """同意服务后注销，再次进入荣耀车联仍应弹出协议要求重新同意。"""
-    business.launch_honor_car(driver)
-    if business.agreement_visible(driver, timeout=10):
-        business.agree_honor_car_service(driver)
-    assert not business.agreement_visible(driver), "同意后仍显示协议弹窗"
+    honor_business.launch_honor_car(driver)
+    if honor_business.agreement_visible(driver, timeout=10):
+        honor_business.agree_honor_car_service(driver)
+    assert not honor_business.agreement_visible(driver), "同意后仍显示协议弹窗"
 
-    business.revoke_honor_car_service(driver)
-    business.launch_honor_car(driver)
-    assert business.agreement_visible(driver, timeout=10), "注销后再次进入未要求重新同意"
+    honor_business.revoke_honor_car_service(driver)
+    honor_business.launch_honor_car(driver)
+    assert honor_business.agreement_visible(driver, timeout=10), "注销后再次进入未要求重新同意"

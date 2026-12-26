@@ -16,7 +16,8 @@ MAX_TOGGLE_MS = int(os.environ.get("APPIUM_MAX_TOGGLE_MS", "8000"))
 def test_android_settings_query_time(driver):
     business.open_settings(driver)
     start = time.perf_counter()
-    found = ui.exists(driver, business.MORE_CONNECTIONS, timeout=10)
+    # 「更多连接」是厂商设置页布局差异，文案从当前设备的厂商 business 取
+    found = ui.exists(driver, business.for_vendor().MORE_CONNECTIONS, timeout=10)
     elapsed = (time.perf_counter() - start) * 1000
     assert found, "设置首页未找到「更多连接」，无法测量查询耗时"
     assert elapsed <= MAX_QUERY_MS, f"元素查询耗时 {elapsed:.0f}ms，超过阈值 {MAX_QUERY_MS}ms"

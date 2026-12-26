@@ -14,6 +14,8 @@ from utils.driver_factory import (
     current_serial,
     online_serials,
     set_current_serial,
+    use_device,
+    vendor_of,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -48,9 +50,16 @@ def platform(request):
 
 
 def pytest_generate_tests(metafunc):
-    """按当前在线设备把每条用例展开成多份：配置 3 台、只识别到 2 台时就只跑这 2 台。"""
+    """按当前在线设备把每条用例展开成多份：配置 3 台、只识别到 2 台时就只跑这 2 台。
+
+    multi_device 用例（如双机互传）自身要同时操作多台设备，不按 SN 展开，只执行一次。
+    """
     if "serial" not in metafunc.fixturenames:
         return
+    if metafunc.definition.get_closest_marker("multi_device"):
+        return
+    if "share_pair" in metafunc.fixturenames:
+        return  # 双机互传用例一轮只跑一次，发送/接收设备由 share_pair fixture 按厂商分配
     platform = platform_of(metafunc.definition)
     serials = online_serials(platform)
     if not serials:
@@ -61,7 +70,12 @@ def pytest_generate_tests(metafunc):
 
 @pytest.fixture()
 def serial(request, platform):
-    return getattr(request, "param", None) or current_serial(platform)
+    param = getattr(request, "param", None)
+    if param:
+        return param
+    # 未按设备参数化的用例（如双机互传）绑定到第一台在线设备，保证基线复位落在真实设备上
+    online = online_serials(platform)
+    return online[0] if online else current_serial(platform)
 
 
 @pytest.fixture(autouse=True)
@@ -94,9 +108,12 @@ def driver(platform):
 
 
 @pytest.fixture(autouse=True)
-def _android_baseline(platform):
-    """Android 用例前后统一回到基线：桌面、清业务数据、关蓝牙并清配对、关 WLAN 并清测试网络。"""
-    if platform != "android":
+def _android_baseline(request, platform):
+    """Android 用例前后统一回到基线：桌面、清业务数据、关蓝牙并清配对、关 WLAN 并清测试网络。
+
+    multi_device 用例同时操作多台设备，基线复位由用例自己按 SN 逐台执行，这里不代跑。
+    """
+    if platform != "android" or request.node.get_closest_marker("multi_device"):
         yield
         return
     from platforms.android import business
