@@ -24,6 +24,9 @@ jobs:
       - name: 前置检查（adb 与在线设备）
         shell: powershell
         run: |
+          # runner 给 powershell 注入 $ErrorActionPreference='stop'，原生命令的 stderr 会变成终止性错误，
+          # 这里改回 Continue，失败与否统一由显式 throw 判定
+          $ErrorActionPreference = 'Continue'
           adb devices -l
           if (-not (adb devices | Select-String -Pattern "\sdevice$")) {
             throw "No online Android device found; check USB connection and debugging authorization"
@@ -41,8 +44,9 @@ jobs:
       - name: 安装 Appium 与 uiautomator2 驱动
         shell: powershell
         run: |
-          # 注意：Appium 3.x 的 driver list 输出走 stderr，不能配合 ErrorActionPreference=Stop，
-          # 否则 2>&1 产生的 NativeCommandError 会中断 step，这里统一用 $LASTEXITCODE 判定
+          $ErrorActionPreference = 'Continue'
+          # 注意：Appium 3.x 的 driver list 输出走 stderr，配合 runner 注入的 Stop 会中断 step，
+          # 这里用 Continue 并把失败判定交给 $LASTEXITCODE
           if (-not (Get-Command appium -ErrorAction SilentlyContinue)) {
             npm install -g appium
             if ($LASTEXITCODE -ne 0) { throw "npm install -g appium failed with exit code $LASTEXITCODE" }
@@ -58,6 +62,7 @@ jobs:
       - name: 准备 Python 依赖
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Continue'
           # airtest / pocoui 依赖 numpy<2，Python 3.14 无可用 wheel，CI 只装 Appium 链路
           py -3 -m venv .venv-ci
           if ($LASTEXITCODE -ne 0) { throw "create venv failed with exit code $LASTEXITCODE" }
@@ -116,6 +121,7 @@ jobs:
       - name: 运行 Android 用例
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Continue'
           .\.venv-ci\Scripts\python.exe -m pytest cases -m android -v --junit-xml=reports/junit-android.xml
 
       - name: 上传运行产物
