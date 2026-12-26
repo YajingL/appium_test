@@ -31,12 +31,19 @@ def serial():
 
 
 def adb(*args):
+    # 必须显式按 UTF-8 解码：dumpsys 输出含中文（厂商 ROM），默认按系统 GBK 解码会抛 UnicodeDecodeError 并让 stdout 变成 None
     proc = subprocess.run(
-        ["adb", "-s", serial(), *args], capture_output=True, text=True, timeout=TIMEOUT, check=False
+        ["adb", "-s", serial(), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=TIMEOUT,
+        check=False,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"adb {' '.join(args)} 失败（退出码 {proc.returncode}）：{proc.stderr.strip()}")
-    return proc.stdout
+    return proc.stdout or ""
 
 
 def app_component():

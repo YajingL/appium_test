@@ -7,10 +7,13 @@ ADAPTER = "Wi-Fi"
 
 
 def _powershell(script):
+    # PowerShell 5.1 重定向输出按系统代码页（中文 Windows 为 GBK），不能强制 UTF-8；
+    # 只加 errors=replace，避免个别字符解码失败导致 stdout 变成 None
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-Command", script],
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=TIMEOUT,
         check=False,
     )

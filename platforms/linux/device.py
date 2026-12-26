@@ -6,7 +6,9 @@ TIMEOUT = 20
 
 
 def _run(cmd):
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, check=False)
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT, check=False
+    )
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
