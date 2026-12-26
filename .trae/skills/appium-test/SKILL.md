@@ -122,13 +122,18 @@ cases/<平台>/
 
 ```bash
 appium server -p 4723 --log reports/appium.log      # 另开终端常驻
-pytest cases -m android -v --junit-xml=reports/junit-android.xml
-pytest cases -m ios -v --junit-xml=reports/junit-ios.xml
-pytest cases -m windows -v --junit-xml=reports/junit-windows.xml
-pytest cases -m linux -v --junit-xml=reports/junit-linux.xml
+pytest cases/android -v                              # 整个平台
+pytest cases/android -m functional                   # 某平台的某个类别
+pytest cases/android -m level0                       # 某平台的某个等级
+pytest cases/android -m "functional and level0"      # 类别 + 等级组合
+pytest cases -m "smoke and level0"                   # 跨平台的某类别某等级
 ```
 
-失败时固定动作：存截图到 `reports/<平台>/<用例名>.png`、导出当前控件树（`driver.page_source`）或 Airtest log 路径，再抛原始异常。不要吞异常。
+`-m` 可任意组合平台 / 类别 / 等级三组 marker；要精确到单条用例仍用 `-k`。压测前先确认设备在线，稳定性能耗时会改变真实设备状态，本地自检可用 `APPIUM_STRESS_ROUNDS=3` 缩短。
+
+用例必须用 `pytest` 执行，不要 `python cases/.../test_xxx.py` 直接跑：`pythonpath = .`（pytest.ini）、marker 校验、`driver` 等 fixture 与结果落盘都依赖 pytest 启动流程，直接跑会报 `ModuleNotFoundError: No module named 'platforms'`。
+
+失败时固定动作：存截图到 `reports/<平台>/<用例名>.png`、导出控件树（`driver.page_source`）、设备级失败补 `reports/<平台>/<用例名>_device_state.txt`，再抛原始异常。不要吞异常，证据路径会写进报告与通知。
 
 ## 跑完三步：日志 → 报告 → 通知
 
