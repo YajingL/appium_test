@@ -4,6 +4,8 @@
 android:
   server_url: http://127.0.0.1:4723
   airtest_uri: Android://127.0.0.1:5037/A59G015913000124
+  # 锁屏 PIN：UI 级用例启动前自动解锁；也可用环境变量 APPIUM_ANDROID_PIN 覆盖，留空则锁屏时跳过 UI 用例
+  lockscreenPin: "000000"
   capabilities:
     "platformName": Android
     "appium:automationName": UiAutomator2

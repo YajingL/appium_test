@@ -1,4 +1,4 @@
-"""Android UI 级用例：进入设置、下拉找到「关于手机」并点击，最后截图留证。"""
+"""Android 功能 1 级（UI 级）：进入设置、下拉找到「关于手机」并点击，最后截图留证。"""
 
 import pathlib
 
@@ -6,10 +6,11 @@ import pytest
 
 from platforms.android.ui import ABOUT_PHONE_LABELS, SettingsScreen
 
-REPORTS = pathlib.Path(__file__).resolve().parents[1] / "reports"
+pytestmark = [pytest.mark.android, pytest.mark.functional, pytest.mark.level1]
+
+REPORTS = pathlib.Path(__file__).resolve().parents[2] / "reports"
 
 
-@pytest.mark.android
 def test_android_settings_about_phone(driver):
     screen = SettingsScreen(driver).open()
 

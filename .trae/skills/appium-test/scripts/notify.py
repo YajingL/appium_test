@@ -17,19 +17,22 @@ from pathlib import Path
 def build_message(summary):
     totals = summary["totals"]
     lines = [
-        f"Appium 跨平台测试：共 {totals['tests']} 个用例，"
-        f"失败 {totals['failed']}，跳过 {totals['skipped']}，通过 {totals['passed']}"
+        f"Appium 跨平台测试：共 {totals['tests']} 条用例，失败 {totals['failed']}，"
+        f"跳过 {totals['skipped']}，通过 {totals['passed']}，成功率 {totals['pass_rate']}%"
     ]
 
-    for name, stat in summary.get("platforms", {}).items():
-        lines.append(f"- {name}: {stat['passed']}/{stat['tests']} 通过，失败 {stat['failed']}")
+    for group in summary.get("groups", []):
+        lines.append(
+            f"- {group['platform']} {group['category_label']}测试 {group['level_label']}："
+            f"共 {group['tests']} 条，失败 {group['failed']}，成功率 {group['pass_rate']}%"
+        )
 
     crash_entries = [e for e in summary.get("logs", {}).get("entries", []) if e.get("crash_count")]
     if crash_entries:
         lines.append("")
         lines.append(f"设备故障日志：崩溃 {summary['logs']['crash_total']} 条")
         for entry in crash_entries[:5]:
-            lines.append(f"- {entry['platform']} {entry['device']}：{entry['crash_count']} 条")
+            lines.append(f"- {entry['platform']} {entry['device']}：{entry['crash_count']} 条，{entry.get('path', '')}")
     else:
         lines.append("")
         lines.append("设备故障日志：未发现崩溃关键字")
@@ -39,7 +42,12 @@ def build_message(summary):
         lines.append("")
         lines.append("失败用例：")
         for case in failures[:10]:
-            lines.append(f"- [{case['platform']}] {case['name']}：{case['message'][:150]}")
+            lines.append(
+                f"- [{case['platform']}] {case['category_label']}测试 {case['level_label']} {case['name']}"
+            )
+            lines.append(f"  失败原因：{(case.get('reason') or '未记录')[:200]}")
+            evidence = "、".join(case.get("evidence") or []) or "无"
+            lines.append(f"  失败日志与截图：{evidence}")
         if len(failures) > 10:
             lines.append(f"- 其余 {len(failures) - 10} 个见报告")
     else:

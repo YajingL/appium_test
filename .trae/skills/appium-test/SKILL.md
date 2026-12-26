@@ -1,6 +1,6 @@
 ---
 name: appium-test
-description: 用 Appium 与 Airtest 编写并运行 Android、iOS、Windows、Linux 跨平台自动化测试，覆盖元素定位、图像识别、设备级系统接口（如 Android 开关蓝牙）、故障日志采集、测试报告与通知推送。当用户要新增或运行用例、连接设备、排查测试失败时使用。不用于手工测试与纯接口测试。
+description: 用 Appium 与 Airtest 编写并运行 Android、iOS、Windows、Linux 跨平台自动化测试，用例按平台目录分层为冒烟测试、功能测试、稳定性压力测试、性能测试并划分 0 到 2 级，覆盖元素定位、图像识别、设备级系统接口（如 Android 开关蓝牙与 WLAN）、故障日志采集、分组测试报告与通知推送。当用户要新增或运行用例、只跑某平台某类别某等级、排查测试失败时使用。不用于手工测试与纯接口测试。
 ---
 
 # Appium + Airtest 跨平台自动化测试
@@ -80,16 +80,43 @@ Airtest 连接串：`Android://127.0.0.1:5037/<serial>`、`iOS://<udid>`、`Wind
 
 所有 `set_*` 必须回读校验并通过返回值反映最终状态，用例结束的 fixture 里恢复原值。
 
-## 两条基准用例
+## 用例分层：平台 × 类别 × 等级
 
-新增平台或换设备时先跑这两条，能覆盖设备级与 UI 级两条链路：
+用例按平台建目录，目录内按「类别 + 等级」拆文件，每个用例打三组 marker：平台、类别、等级。三者缺一不可，`cases/conftest.py` 会在收集阶段直接报错。
 
-| 用例 | 覆盖 | 关键断言 |
+```text
+cases/<平台>/
+├── test_smoke.py               # smoke：设备与驱动基本可用，最短链路
+├── test_functional_level0.py   # functional + level0：核心功能点，失败即阻塞
+├── test_functional_level1.py   # functional + level1：进阶功能点
+├── test_stability_level0.py    # stability + level0：0 级功能动作多轮压测
+├── test_stability_level1.py    # stability + level1：1 级功能动作多轮压测
+└── test_performance.py         # performance：耗时测量并卡阈值
+```
+
+等级口径：`level0` 核心链路（失败阻塞发版）、`level1` 进阶链路（不阻塞但需修复）、`level2` 边缘与异常场景（按需执行）。新增用例先想清类别与等级，再选文件；等级 2 级可另建 `test_<类别>_level2.py`。
+
+稳定性用例的轮数与阈值走环境变量，默认 100 轮、成功率 90%：`APPIUM_STRESS_ROUNDS`、`APPIUM_STRESS_PASS_RATE`。压测单轮异常计入失败但不中断整轮，最后按最低项判定并打印各项成功率。
+
+性能用例阈值同样可覆盖：`APPIUM_MAX_COLD_START_MS`（默认 5000）、`APPIUM_MAX_WAKE_MS`（默认 2000）、`APPIUM_MAX_QUERY_MS`（非 Android 平台状态查询，默认 3000~5000）。
+
+## Android 参考用例
+
+| 类别 / 等级 | 用例 | 关键断言 |
 | --- | --- | --- |
-| `cases/test_android_device_toggle.py` | 设备级：蓝牙与 WLAN 关→开往返 | 每步 `set_*` 返回值与 `get_*` 回读都等于目标值，`finally` 恢复原状态 |
-| `cases/test_android_ui_settings.py` | UI 级：进入设置、下拉找「关于手机」、点击、截图 | 条目可见且点击成功，截图落盘且非空，前台包名仍是设置应用 |
+| 冒烟 0 级 | 亮灭屏 | `dumpsys power` 的 `mWakefulness` 灭屏非 Awake、亮屏为 Awake，结束恢复亮屏并解锁 |
+| 冒烟 0 级 | 打开设置应用后回桌面 | 启动后焦点在 `com.android.settings`，按 Home 后焦点切走 |
+| 冒烟 0 级 | 会话可用 | `session_id` 与 `page_source` 均有值 |
+| 功能 0 级 | 开蓝牙 / 关蓝牙 / 开 WLAN / 关 WLAN | `set_*` 返回值与 `settings get global` 回读都等于目标值，`finally` 复原 |
+| 功能 1 级 | 蓝牙扫描列表 | 开蓝牙后 `bluetooth_bonded_devices()` 返回可解析地址列表，无配对设备时 skip 并写明原因 |
+| 功能 1 级 | WLAN 已连接名称 | `cmd wifi status` 的 `WifiInfo: SSID` 与 `Wifi is connected to` 一致，扫描列表非空 |
+| 功能 1 级 | WLAN 重连 | 关再开 WLAN 后自动重连回原 SSID |
+| 功能 1 级（UI） | 设置页找「关于手机」 | 下拉定位到条目、点击、截图落盘（`reports/android/about_phone.png`），前台包名不变 |
+| 稳定性 0 级 | 0 级功能动作各压 N 轮 | 每项成功率 ≥ 90%，最低项不达标即失败并给出各项成功率 |
+| 稳定性 1 级 | 1 级功能动作各压 N 轮 | 同上，覆盖蓝牙扫描、WLAN 名称、WLAN 重连 |
+| 性能 1 级 | 冷启动、亮屏耗时 | `am start -W` 的 `TotalTime`（缺失时取 `WaitTime`）、亮屏耗时不超过阈值 |
 
-设备级用例不依赖 Appium 会话（不请求 `driver` fixture）；UI 级用例通过 `driver` fixture 拿会话，页面对象由 `platforms/android/ui.py` 提供。照这两条的模式为其余平台补用例，marker 换成对应平台。
+设备级用例不请求 `driver` fixture，直接调 `platforms/android/device.py`；UI 级用例通过 `driver` fixture 拿会话，页面对象来自 `platforms/android/ui.py`。`driver` fixture 会先解锁：PIN 取环境变量 `APPIUM_ANDROID_PIN` 或 `config/devices.yaml` 的 `android.lockscreenPin`，取不到且设备在锁屏时用例 skip 并说明原因，不要伪造通过。
 
 ## 执行
 
@@ -112,7 +139,7 @@ pytest cases -m linux -v --junit-xml=reports/junit-linux.xml
 python .trae/skills/appium-test/scripts/collect_logs.py --platform all --out reports
 #    单平台：--platform android [--serial <serial>]
 
-# 2. 聚合 JUnit 结果与日志，生成 HTML 报告与 summary.json
+# 2. 聚合结果与日志，生成 HTML 报告与 summary.json
 python .trae/skills/appium-test/scripts/build_report.py --reports reports
 #    产出 reports/report.html、reports/summary.json
 
@@ -141,7 +168,7 @@ python .trae/skills/appium-test/scripts/notify.py --summary reports/summary.json
 
 ## 完成前检查
 
-- 新用例在目标平台实跑通过，失败路径也覆盖。
-- 无硬编码设备参数、坐标、绝对路径；设备级改动已在 fixture 里复原。
-- `collect_logs.py`、`build_report.py`、`notify.py` 三步都跑过，`reports/report.html` 与 `reports/summary.json` 存在。
+- 新用例在目标平台实跑通过，失败路径也覆盖；每条用例都带且只带一个平台、类别、等级 marker。
+- 无硬编码设备参数、坐标、绝对路径；设备级改动已在 fixture 里复原；锁屏 PIN 从配置或环境变量读，不写死在用例里。
+- `collect_logs.py`、`build_report.py`、`notify.py` 三步都跑过，`reports/results.json`、`reports/report.html`、`reports/summary.json` 存在。
 - `reports/`、`.venv*/` 未被提交。

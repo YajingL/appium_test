@@ -1,5 +1,9 @@
 #!/usr/bin/env python
-"""把 JUnit 结果与设备故障日志聚合成 HTML 报告与 summary.json。"""
+"""把 JUnit 结果与设备故障日志聚合成 HTML 报告与 summary.json。
+
+分组维度为「平台 × 类别 × 等级」，每组给出用例数、失败数、成功率，
+失败用例附失败原因与失败日志 / 故障截图路径。
+"""
 
 from __future__ import annotations
 
@@ -8,57 +12,50 @@ import json
 from datetime import datetime
 from html import escape
 from pathlib import Path
-from xml.etree import ElementTree
+
+CATEGORY_LABELS = {"smoke": "冒烟", "functional": "功能", "stability": "稳定性", "performance": "性能"}
+LEVEL_LABELS = {"level0": "0 级", "level1": "1 级", "level2": "2 级"}
 
 
-def parse_junit(path):
-    """解析单个 JUnit XML，返回用例结果列表。"""
-    platform = path.stem.replace("junit-", "").replace("junit_", "") or "unknown"
-    cases = []
-    try:
-        root = ElementTree.parse(path).getroot()
-    except ElementTree.ParseError as exc:
-        return platform, cases, f"JUnit 解析失败：{exc}"
+def _label(mapping, key):
+    return mapping.get(key, key or "未标注")
 
-    for case in root.iter("testcase"):
-        status = "passed"
-        message = ""
-        for child in case:
-            if child.tag in ("failure", "error"):
-                status = child.tag
-                message = (child.get("message") or child.text or "").strip().splitlines()
-                message = message[0] if message else ""
-                break
-            if child.tag == "skipped":
-                status = "skipped"
-                break
-        cases.append(
-            {
-                "platform": platform,
-                "name": f"{case.get('classname', '')}::{case.get('name', '')}".strip(":"),
-                "time": float(case.get("time") or 0),
-                "status": status,
-                "message": message,
-            }
-        )
-    return platform, cases, None
+
+def load_results(root):
+    """读取 conftest 落盘的 reports/results.json（含平台、类别、等级、失败原因、证据路径）。"""
+    path = root / "results.json"
+    if not path.exists():
+        raise SystemExit(f"{root} 下没有 results.json，先跑 pytest（conftest 会在结束时落盘）")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def build_html(summary):
     rows = []
-    for name, stat in summary["platforms"].items():
+    for group in summary["groups"]:
+        bad = " class=\"bad\"" if group["failed"] else ""
         rows.append(
-            f"<tr><td>{escape(name)}</td><td>{stat['tests']}</td><td>{stat['passed']}</td>"
-            f"<td class=\"bad\">{stat['failed']}</td><td>{stat['skipped']}</td></tr>"
+            f"<tr><td>{escape(group['platform'])}</td><td>{escape(group['category_label'])}</td>"
+            f"<td>{escape(group['level_label'])}</td><td>{group['tests']}</td>"
+            f"<td>{group['passed']}</td><td{bad}>{group['failed']}</td><td>{group['skipped']}</td>"
+            f"<td{bad}>{group['pass_rate']}%</td></tr>"
         )
-    failure_items = "".join(
-        f"<li><b>{escape(f['platform'])}</b> {escape(f['name'])}<br><code>{escape(f['message'])[:400]}</code></li>"
-        for f in summary["failures"]
-    ) or "<li>无失败用例</li>"
+
+    blocks = []
+    for case in summary["failures"]:
+        evidence = "".join(f"<li><code>{escape(path)}</code></li>" for path in case["evidence"]) or "<li>无</li>"
+        blocks.append(
+            f"<div class=\"fail\"><h3>[{escape(case['platform'])}] {escape(case['category_label'])}"
+            f"{escape(case['level_label'])}　{escape(case['name'])}</h3>"
+            f"<p><b>失败原因</b>　{escape(case.get('reason') or '未记录')}</p>"
+            f"<p><b>失败日志与故障截图</b></p><ul>{evidence}</ul>"
+            f"<details><summary>完整堆栈</summary><pre>{escape(case['message'])[:2000]}</pre></details></div>"
+        )
+
     log_items = "".join(
         f"<li><b>{escape(e['platform'])}</b> {escape(str(e['device']))} 崩溃 {e['crash_count']} 条"
-        + (f"<br><code>{escape(e['crashes'][0])[:200]}</code>" if e["crashes"] else "")
+        + (f"<br><code>{escape(e['crashes'][0])[:200]}</code>" if e.get("crashes") else "")
         + (f"<br>跳过原因：{escape(e['skipped'])}" if e.get("skipped") else "")
+        + f"<br>日志文件：<code>{escape(str(e.get('path', '')))}</code>"
         + "</li>"
         for e in summary["logs"]["entries"]
     ) or "<li>未采集到日志</li>"
@@ -71,14 +68,19 @@ table{{border-collapse:collapse;margin:12px 0 24px}}
 th,td{{border:1px solid #d0d7de;padding:6px 14px;text-align:left}}
 th{{background:#f6f8fa}}.bad{{color:#cf222e;font-weight:600}}
 code{{background:#f6f8fa;padding:1px 4px;border-radius:4px}}
+pre{{background:#f6f8fa;padding:8px;white-space:pre-wrap}}
+.fail{{border-left:4px solid #cf222e;padding-left:12px;margin:16px 0}}
 </style></head><body>
 <h1>Appium 跨平台测试报告</h1>
-<p>生成时间 {escape(summary['generated_at'])}　用例 {summary['totals']['tests']} 个，
-通过 {summary['totals']['passed']}，失败 {summary['totals']['failed']}，跳过 {summary['totals']['skipped']}，
+<p>生成时间 {escape(summary['generated_at'])}　用例 {summary['totals']['tests']} 条，
+通过 {summary['totals']['passed']}，失败 {summary['totals']['failed']}，
+跳过 {summary['totals']['skipped']}，成功率 {summary['totals']['pass_rate']}%，
 设备日志崩溃 {summary['logs']['crash_total']} 条</p>
-<h2>分平台结果</h2>
-<table><tr><th>平台</th><th>用例</th><th>通过</th><th>失败</th><th>跳过</th></tr>{''.join(rows)}</table>
-<h2>失败用例</h2><ul>{failure_items}</ul>
+<h2>分平台 / 类别 / 等级结果</h2>
+<table><tr><th>平台</th><th>类别</th><th>等级</th><th>用例</th><th>通过</th><th>失败</th><th>跳过</th><th>成功率</th></tr>
+{''.join(rows)}</table>
+<h2>失败用例（原因 + 证据路径）</h2>
+{''.join(blocks) or "<p>无失败用例</p>"}
 <h2>设备故障日志</h2><ul>{log_items}</ul>
 </body></html>
 """
@@ -90,26 +92,38 @@ def main():
     args = parser.parse_args()
 
     root = Path(args.reports).resolve()
-    junit_files = sorted(root.glob("junit-*.xml"))
-    if not junit_files:
-        raise SystemExit(f"{root} 下没有 junit-*.xml，先跑 pytest --junit-xml=reports/junit-<平台>.xml")
+    cases = load_results(root)
 
-    platforms, failures, parse_errors = {}, [], []
-    for path in junit_files:
-        platform, cases, error = parse_junit(path)
-        if error:
-            parse_errors.append(error)
-            continue
-        stat = platforms.setdefault(platform, {"tests": 0, "passed": 0, "failed": 0, "skipped": 0})
-        for case in cases:
-            stat["tests"] += 1
-            if case["status"] == "passed":
-                stat["passed"] += 1
-            elif case["status"] == "skipped":
-                stat["skipped"] += 1
-            else:
-                stat["failed"] += 1
-                failures.append(case)
+    groups, failures, totals = {}, [], {"tests": 0, "passed": 0, "failed": 0, "skipped": 0}
+    for case in cases:
+        key = (case.get("platform", ""), case.get("category", ""), case.get("level", ""))
+        stat = groups.setdefault(
+            key,
+            {"platform": key[0], "category": key[1], "level": key[2], "tests": 0,
+             "passed": 0, "failed": 0, "skipped": 0},
+        )
+        stat["tests"] += 1
+        totals["tests"] += 1
+        if case["status"] == "passed":
+            stat["passed"] += 1
+            totals["passed"] += 1
+        elif case["status"] == "skipped":
+            stat["skipped"] += 1
+            totals["skipped"] += 1
+        else:
+            stat["failed"] += 1
+            totals["failed"] += 1
+            case["category_label"] = _label(CATEGORY_LABELS, case.get("category", ""))
+            case["level_label"] = _label(LEVEL_LABELS, case.get("level", ""))
+            failures.append(case)
+
+    group_list = []
+    for stat in sorted(groups.values(), key=lambda s: (s["platform"], s["category"], s["level"])):
+        executed = max(stat["tests"] - stat["skipped"], 1)
+        stat["pass_rate"] = round(stat["passed"] * 100 / executed, 1)
+        stat["category_label"] = _label(CATEGORY_LABELS, stat["category"])
+        stat["level_label"] = _label(LEVEL_LABELS, stat["level"])
+        group_list.append(stat)
 
     logs_summary_path = root / "logs" / "summary.json"
     logs = {"entries": [], "crash_total": 0}
@@ -117,27 +131,28 @@ def main():
         logs = json.loads(logs_summary_path.read_text(encoding="utf-8"))
         logs["crash_total"] = sum(e.get("crash_count", 0) for e in logs.get("entries", []))
 
-    totals = {
-        "tests": sum(s["tests"] for s in platforms.values()),
-        "passed": sum(s["passed"] for s in platforms.values()),
-        "failed": sum(s["failed"] for s in platforms.values()),
-        "skipped": sum(s["skipped"] for s in platforms.values()),
-    }
+    executed = max(totals["tests"] - totals["skipped"], 1)
+    totals["pass_rate"] = round(totals["passed"] * 100 / executed, 1)
     report_path = root / "report.html"
     summary = {
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "totals": totals,
-        "platforms": platforms,
+        "groups": group_list,
         "failures": failures,
         "logs": logs,
-        "parse_errors": parse_errors,
         "report": str(report_path),
     }
     report_path.write_text(build_html(summary), encoding="utf-8")
     summary_path = root / "summary.json"
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    print(f"用例 {totals['tests']}，失败 {totals['failed']}，跳过 {totals['skipped']}，日志崩溃 {logs['crash_total']} 条")
+    for group in group_list:
+        print(
+            f"{group['platform']} {group['category_label']}测试 {group['level_label']}："
+            f"共 {group['tests']} 条，失败 {group['failed']}，成功率 {group['pass_rate']}%"
+        )
+    print(f"合计 {totals['tests']} 条，失败 {totals['failed']}，成功率 {totals['pass_rate']}%，"
+          f"日志崩溃 {logs['crash_total']} 条")
     print(f"报告: {report_path}")
     print(f"摘要: {summary_path}")
 
