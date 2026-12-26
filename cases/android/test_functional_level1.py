@@ -1,8 +1,9 @@
-"""Android 功能 1 级：蓝牙扫描列表可读、WLAN 已连接名称正确、WLAN 能重连。"""
+"""Android 功能 1 级：蓝牙扫描列表、WLAN 连接与重连、设置页关于手机、荣耀车联同意/注销。"""
 
 import pytest
 
-from platforms.android import device
+from platforms.android import business, device
+from utils.driver_factory import get_device
 
 pytestmark = [pytest.mark.android, pytest.mark.functional, pytest.mark.level1]
 
@@ -22,28 +23,64 @@ def test_android_bluetooth_scan_list():
 
 
 def test_android_wlan_connected_ssid():
-    """打开 WLAN 后读到的已连接名称应与系统连接状态一致，且能扫描到网络。"""
-    original = device.get_wlan()
+    """按配置的 WLAN 连接后，读到的已连接名称应与系统状态一致，且能扫描到网络。"""
+    network = device.wifi_network()
     try:
-        assert device.set_wlan(True) is True, "WLAN 未能打开"
-        status = device.wifi_status()
-        assert status["enabled"] is True, f"WLAN 回读未开启：{status}"
-        assert status["ssid"], f"未读到已连接 WLAN 名称：{status}"
+        status = business.connect_configured_wifi(network["ssid"])
+        assert status["ssid"] == network["ssid"], f"连接的 WLAN 名称不对：{status}"
         assert status["connected"] == status["ssid"], f"连接状态与 WifiInfo 不一致：{status}"
         assert device.wifi_scan_ssids(), "未扫描到任何 WLAN"
     finally:
-        device.set_wlan(original)
+        device.set_wlan(False)
 
 
 def test_android_wlan_reconnect():
-    """关掉再打开 WLAN，应自动重连回原来的网络。"""
-    original = device.get_wlan()
+    """清掉连接数据后重新连接配置网络，应能再次连回同一 SSID。"""
+    network = device.wifi_network()
     try:
-        device.set_wlan(True)
-        target = device.wifi_status()["ssid"]
-        if not target:
-            pytest.skip("当前未连接任何 WLAN，无法校验重连")
-        assert device.wifi_reconnect(target), f"WLAN 未能重连回 {target}"
-        assert device.wifi_status()["ssid"] == target, "重连后名称不一致"
+        business.connect_configured_wifi(network["ssid"])
+        device.set_wlan(False)
+        device.wifi_forget([network["ssid"]])
+        assert business.connect_configured_wifi(network["ssid"])["ssid"] == network["ssid"], "重连后名称不一致"
     finally:
-        device.set_wlan(original)
+        device.set_wlan(False)
+
+
+def test_android_settings_about_phone(driver):
+    """设置页下拉找到「关于手机」并进入，截图留证。"""
+    shot = business.about_phone(driver)
+    assert shot.exists() and shot.stat().st_size > 0, f"截图未落盘：{shot}"
+    assert driver.current_package == get_device("android")["capabilities"].get("appium:appPackage"), (
+        "点击后前台应用异常"
+    )
+
+
+def test_android_honor_car_first_agree(driver):
+    """首次同意荣耀车辆服务：设置 -> 更多连接 -> 荣耀车联 -> 同意 -> 确定。"""
+    business.open_honor_car_from_settings(driver)
+    assert business.agreement_visible(driver, timeout=10), "首次进入荣耀车联未出现用户协议弹窗"
+
+    clicked = business.agree_honor_car_service(driver)
+    assert "同意" in clicked, f"未点到「同意」按钮：{clicked}"
+    assert not business.agreement_visible(driver), "点击同意后协议弹窗仍在"
+
+
+def test_android_honor_car_revoke_service(driver):
+    """注销荣耀车联服务：右上角三个点 -> 设置 -> 关于 -> 停止荣耀车联服务 -> 确认。"""
+    button = business.revoke_honor_car_service(driver)
+    assert button in business.STOP_SERVICE_CONFIRM, f"注销确认按钮异常：{button}"
+
+    business.launch_honor_car(driver)
+    assert business.agreement_visible(driver, timeout=10), "注销后荣耀车联服务未停止（重新进入未要求同意）"
+
+
+def test_android_honor_car_requires_agree_again_after_revoke(driver):
+    """同意服务后注销，再次进入荣耀车联仍应弹出协议要求重新同意。"""
+    business.launch_honor_car(driver)
+    if business.agreement_visible(driver, timeout=10):
+        business.agree_honor_car_service(driver)
+    assert not business.agreement_visible(driver), "同意后仍显示协议弹窗"
+
+    business.revoke_honor_car_service(driver)
+    business.launch_honor_car(driver)
+    assert business.agreement_visible(driver, timeout=10), "注销后再次进入未要求重新同意"

@@ -124,6 +124,8 @@ jobs:
           $ErrorActionPreference = 'Continue'
           # 稳定性用例默认压 100 轮，CI 里压到 10 轮保证 30 分钟超时内跑完，夜间任务可改回默认
           $env:APPIUM_STRESS_ROUNDS = '10'
+          # 性能 2 级的重复测量次数同步压小
+          $env:APPIUM_PERF_ROUNDS = '5'
           .\.venv-ci\Scripts\python.exe -m pytest cases -m android -v --junit-xml=reports/junit-android.xml
 
       - name: 采集故障日志并生成分组报告

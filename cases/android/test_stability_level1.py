@@ -8,7 +8,7 @@ import os
 import pytest
 
 from cases.stress import run_rounds
-from platforms.android import device
+from platforms.android import business, device
 
 pytestmark = [pytest.mark.android, pytest.mark.stability, pytest.mark.level1]
 
@@ -23,18 +23,20 @@ def _scan_once():
 
 
 def _ssid_once():
+    """基线复位会清掉测试网络，每轮先按配置连上再校验名称。"""
+    network = device.wifi_network()
+    if device.wifi_status()["ssid"] != network["ssid"]:
+        business.connect_configured_wifi(network["ssid"])
     status = device.wifi_status()
-    if not status["enabled"]:
-        device.set_wlan(True)
-        status = device.wifi_status()
-    return bool(status["ssid"]) and status["ssid"] == status["connected"]
+    return status["ssid"] == network["ssid"] and status["connected"] == status["ssid"]
 
 
 def _reconnect_once():
-    target = device.wifi_status()["ssid"]
-    if not target:
-        return False
-    return device.wifi_reconnect(target, timeout=20)
+    """清掉连接数据后重连，校验能回到配置网络的名称。"""
+    network = device.wifi_network()
+    device.set_wlan(False)
+    device.wifi_forget([network["ssid"]])
+    return device.wifi_connect(network["ssid"], network.get("password"), network.get("security", "wpa2"), timeout=20)
 
 
 ACTIONS = {

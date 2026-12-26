@@ -6,6 +6,18 @@ android:
   airtest_uri: Android://127.0.0.1:5037/A59G015913000124
   # 锁屏 PIN：UI 级用例启动前自动解锁；也可用环境变量 APPIUM_ANDROID_PIN 覆盖，留空则锁屏时跳过 UI 用例
   lockscreenPin: "000000"
+  # 用例前后会 pm clear 这些业务应用的数据，只放业务 App，不要放 com.android.settings 这类系统应用
+  businessPackages:
+    - com.hihonor.auto
+  # 业务入口：荣耀车联（设置 -> 更多连接 -> 荣耀车联，应用本身是 com.hihonor.auto）
+  carLink:
+    package: com.hihonor.auto
+    activity: com.hihonor.auto.HonorAutoMainActivity
+  # 可连接的 WLAN：用例按 ssid 取密码去连接，可放多个网络，便于切换
+  wifiNetworks:
+    - ssid: Xiaomi_46DC
+      password: "4001001111"
+      security: wpa2
   capabilities:
     "platformName": Android
     "appium:automationName": UiAutomator2

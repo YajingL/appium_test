@@ -25,14 +25,15 @@ appium_test/
 ├── .trae/skills/appium-test/         # 本技能：SKILL.md + scripts + references
 ├── config/devices.yaml               # 设备与启动参数，换设备只改这里
 ├── utils/driver_factory.py           # 唯一 driver 出口：按平台返回 Appium driver / Airtest device，含前置校验
-├── platforms/<平台>/ui.py            # 该平台 UI 级操作（元素定位、图像识别、页面动作）
+├── platforms/<平台>/ui.py            # 通用 UI 能力：拉起、清数据、点击、输入、存在判断、滚动、滑动、截图、图像识别
+├── platforms/<平台>/business.py      # 业务动作：页面导航与业务流，调用 ui.py 与 device.py
 ├── platforms/<平台>/device.py        # 该平台设备级操作（蓝牙、WLAN 等系统接口）
-├── cases/                            # pytest 用例，test_<平台>_<模块>.py
+├── cases/                            # pytest 用例，按平台目录分层
 ├── assets/                           # Airtest 模板图，仅此目录放图片
 └── reports/                          # 产物，勿提交
 ```
 
-driver 只从 `utils/driver_factory.py` 取，不在用例里直接 `webdriver.Remote`。各平台差异明显，不集中到公共工具里：UI 级放 `platforms/<平台>/ui.py`，设备级放 `platforms/<平台>/device.py`，四个平台各一套，互不引用。
+driver 只从 `utils/driver_factory.py` 取，不在用例里直接 `webdriver.Remote`。各平台差异明显，不集中到公共工具里：UI 级放 `platforms/<平台>/ui.py`，业务流放 `platforms/<平台>/business.py`，设备级放 `platforms/<平台>/device.py`，四个平台各一套，互不引用。
 
 ```bash
 pip install -r requirements.txt
@@ -56,18 +57,24 @@ Airtest 连接串：`Android://127.0.0.1:5037/<serial>`、`iOS://<udid>`、`Wind
 
 ## UI 级操作
 
-每个平台在 `platforms/<平台>/ui.py` 里实现自己的页面对象，构造时传入 driver（由 `utils.driver_factory.create_driver` 创建）。
+每个平台的 `platforms/<平台>/` 分三层，职责不要混：
 
-- Android：`SettingsScreen` 用 xpath 文本定位，滚动用 `mobile: swipeGesture`（`driver.swipe` 已废弃），`open()` 用 `mobile: startActivity`（客户端 6.x 未暴露 `start_activity`）。
-- iOS：`IosScreen` 用 `accessibility_id`，其次 `-ios predicate string`。
-- Windows：`WindowsScreen` 用 `name` / `automation_id`。
-- Linux：`LinuxScreen` 包 Airtest device，`assets/linux_<页面>_<元素>.png` 做图像识别。
+| 文件 | 职责 | 不该出现的东西 |
+| --- | --- | --- |
+| `ui.py` | 通用 UI 能力：拉起应用、清理业务数据、点击、输入文本、判断元素存在、滚动、滑动、截图、图像识别 | 具体页面的业务文案与流程 |
+| `business.py` | 业务动作：设置页导航、荣耀车联同意/注销、按配置连 WLAN、用例基线复位 | 断言与 marker |
+| `device.py` | 设备级系统接口（adb / simctl / PowerShell / rfkill） | UI 交互 |
+
+- Android：`ui.py` 用 xpath 文本或 `content-desc` 定位，滚动用 `mobile: swipeGesture`（`driver.swipe` 已废弃），拉起用 `mobile: startActivity`（客户端 6.x 未暴露 `start_activity`），回桌面用 `mobile: pressKey` 的 `KEYCODE_HOME`；元素在定位后可能被页面重建，`_click` 捕获 `StaleElementReferenceException` 后重新定位再点。
+- iOS：`ui.py` 用 `accessibility_id`，其次 `-ios predicate string`。
+- Windows：`ui.py` 用 `name` / `automation_id`。
+- Linux：`ui.py` 包 Airtest device，`assets/linux_<页面>_<元素>.png` 做图像识别。
 
 定位优先 `id` / `accessibility_id`，其次 xpath 中稳定文本，禁止绝对层级与坐标。交互前显式等待：Appium 用 `WebDriverWait` + `expected_conditions`，Airtest 先 `exists()` / `wait()` 再 `touch()`。`sleep` 只在确有动画余量时用且不超过 1 秒并注释原因。
 
-图像识别是兜底：WebView、自绘控件、跨进程弹窗取不到控件树时才用。模板图放 `assets/`，命名 `<平台>_<页面>_<元素>.png`，分辨率与目标设备一致；识别阈值默认 0.8，失败时先把当前截图存 `reports/` 再判定。
+图像识别是兜底：WebView、自绘控件、跨进程弹窗取不到控件树时才用（`ui.match_image`）。模板图放 `assets/`，命名 `<平台>_<页面>_<元素>.png`，分辨率与目标设备一致；识别阈值默认 0.8，失败时先把当前截图存 `reports/` 再判定。
 
-页面对象只暴露业务方法（如 `login(user, pwd)`），断言留在用例层。
+业务动作只写在 `business.py`，用例通过 `business` 组合流程、自己做断言；`ui.py` 保持通用，换业务不换 UI 层。
 
 ## 设备级操作
 
@@ -86,19 +93,27 @@ Airtest 连接串：`Android://127.0.0.1:5037/<serial>`、`iOS://<udid>`、`Wind
 
 ```text
 cases/<平台>/
-├── test_smoke.py               # smoke：设备与驱动基本可用，最短链路
-├── test_functional_level0.py   # functional + level0：核心功能点，失败即阻塞
-├── test_functional_level1.py   # functional + level1：进阶功能点
-├── test_stability_level0.py    # stability + level0：0 级功能动作多轮压测
-├── test_stability_level1.py    # stability + level1：1 级功能动作多轮压测
-└── test_performance.py         # performance：耗时测量并卡阈值
+├── test_smoke.py                  # smoke：设备与驱动基本可用，最短链路
+├── test_functional_level0.py      # functional + level0：核心功能点，失败即阻塞
+├── test_functional_level1.py      # functional + level1：进阶功能点（含 UI 业务流）
+├── test_stability_level0.py       # stability + level0：0 级功能动作多轮压测
+├── test_stability_level1.py       # stability + level1：1 级功能动作多轮压测
+├── test_performance_level0.py     # performance + level0：核心路径耗时（冷启动、亮屏）
+├── test_performance_level1.py     # performance + level1：关键操作耗时（元素查询、开关）
+└── test_performance_level2.py     # performance + level2：重复测量平均耗时与抖动
 ```
 
-等级口径：`level0` 核心链路（失败阻塞发版）、`level1` 进阶链路（不阻塞但需修复）、`level2` 边缘与异常场景（按需执行）。新增用例先想清类别与等级，再选文件；等级 2 级可另建 `test_<类别>_level2.py`。
+等级口径：`level0` 核心链路（失败阻塞发版）、`level1` 进阶链路（不阻塞但需修复）、`level2` 边缘与异常场景（按需执行）。四类（冒烟 / 功能 / 稳定性 / 性能）都要覆盖 0/1/2 的可执行分级，同类同级的用例放进同一个文件，新增用例先想清类别与等级再选文件。
 
 稳定性用例的轮数与阈值走环境变量，默认 100 轮、成功率 90%：`APPIUM_STRESS_ROUNDS`、`APPIUM_STRESS_PASS_RATE`。压测单轮异常计入失败但不中断整轮，最后按最低项判定并打印各项成功率。
 
-性能用例阈值同样可覆盖：`APPIUM_MAX_COLD_START_MS`（默认 5000）、`APPIUM_MAX_WAKE_MS`（默认 2000）、`APPIUM_MAX_QUERY_MS`（非 Android 平台状态查询，默认 3000~5000）。
+性能用例阈值同样可覆盖：`APPIUM_MAX_COLD_START_MS`（默认 5000）、`APPIUM_MAX_WAKE_MS`（默认 2000）、`APPIUM_MAX_QUERY_MS`（元素/状态查询，默认 3000~5000）、`APPIUM_MAX_TOGGLE_MS`（开关耗时，默认 8000）；2 级性能重复次数与抖动上限：`APPIUM_PERF_ROUNDS`（Android 3，其它平台 10）、`APPIUM_PERF_JITTER`（默认 0.5）。
+
+## 用例基线复位
+
+Android 每条用例执行前与结束后都调用 `platforms/android/business.py` 的 `reset_baseline()`（由 `cases/conftest.py` 的 autouse fixture `_android_baseline` 触发）：回桌面 → `pm clear` 业务应用数据 → 关蓝牙并清配对 → 关 WLAN 并清测试网络。新增需要清数据的业务应用，加进 `config/devices.yaml` 的 `android.businessPackages`，不要在用例里写死包名。
+
+`config/devices.yaml` 的 `android.wifiNetworks` 放可连接的网络（`ssid` / `password` / `security`），可配多个：用例按 `ssid` 取密码连接（`device.wifi_network("Xiaomi_46DC")`），需要切换网络时指定另一个 `ssid`。基线只清 `wifiNetworks` 里列出的测试网络，不动用户其它已保存网络。
 
 ## Android 参考用例
 
@@ -109,14 +124,19 @@ cases/<平台>/
 | 冒烟 0 级 | 会话可用 | `session_id` 与 `page_source` 均有值 |
 | 功能 0 级 | 开蓝牙 / 关蓝牙 / 开 WLAN / 关 WLAN | `set_*` 返回值与 `settings get global` 回读都等于目标值，`finally` 复原 |
 | 功能 1 级 | 蓝牙扫描列表 | 开蓝牙后 `bluetooth_bonded_devices()` 返回可解析地址列表，无配对设备时 skip 并写明原因 |
-| 功能 1 级 | WLAN 已连接名称 | `cmd wifi status` 的 `WifiInfo: SSID` 与 `Wifi is connected to` 一致，扫描列表非空 |
-| 功能 1 级 | WLAN 重连 | 关再开 WLAN 后自动重连回原 SSID |
-| 功能 1 级（UI） | 设置页找「关于手机」 | 下拉定位到条目、点击、截图落盘（`reports/android/about_phone.png`），前台包名不变 |
+| 功能 1 级 | WLAN 已连接名称 | 按 `wifiNetworks` 连接后 `WifiInfo: SSID` 与 `Wifi is connected to` 一致，扫描列表非空 |
+| 功能 1 级 | WLAN 重连 | 关 WLAN、删连接数据后按配置重连，SSID 不变 |
+| 功能 1 级 | 设置页找「关于手机」 | 下拉定位到条目、点击、截图落盘（`reports/android/about_phone.png`），前台包名不变 |
+| 功能 1 级 | 首次同意荣耀车辆服务 | 设置 → 更多连接 → 荣耀车联 →「同意」→ 权限弹窗「确定」，结束不再显示协议弹窗 |
+| 功能 1 级 | 注销荣耀车联服务 | 三个点 → 设置 → 关于 → 停止荣耀车联服务 →「停止服务」，重启后重新要求同意 |
+| 功能 1 级 | 注销后需重新同意 | 同意 → 注销 → 再次进入仍弹协议，证明服务确实停止 |
 | 稳定性 0 级 | 0 级功能动作各压 N 轮 | 每项成功率 ≥ 90%，最低项不达标即失败并给出各项成功率 |
-| 稳定性 1 级 | 1 级功能动作各压 N 轮 | 同上，覆盖蓝牙扫描、WLAN 名称、WLAN 重连 |
-| 性能 1 级 | 冷启动、亮屏耗时 | `am start -W` 的 `TotalTime`（缺失时取 `WaitTime`）、亮屏耗时不超过阈值 |
+| 稳定性 1 级 | 1 级功能动作各压 N 轮 | 同上，覆盖蓝牙扫描、WLAN 名称（每轮先按配置连通）、WLAN 重连 |
+| 性能 0 级 | 冷启动、亮屏耗时 | `am start -W` 的 `TotalTime`（缺失时取 `WaitTime`）、亮屏耗时不超过阈值 |
+| 性能 1 级 | 元素查询、打开蓝牙耗时 | 定位「更多连接」耗时、`set_bluetooth(True)` 耗时不超过阈值 |
+| 性能 2 级 | 重复冷启动 / 亮灭屏 | 平均耗时不超过阈值，抖动 `(max-min)/avg` 不超过 `APPIUM_PERF_JITTER` |
 
-设备级用例不请求 `driver` fixture，直接调 `platforms/android/device.py`；UI 级用例通过 `driver` fixture 拿会话，页面对象来自 `platforms/android/ui.py`。`driver` fixture 会先解锁：PIN 取环境变量 `APPIUM_ANDROID_PIN` 或 `config/devices.yaml` 的 `android.lockscreenPin`，取不到且设备在锁屏时用例 skip 并说明原因，不要伪造通过。
+设备级用例不请求 `driver` fixture，直接调 `platforms/android/device.py`；UI 级用例通过 `driver` fixture 拿会话，业务流程走 `platforms/android/business.py`。`driver` fixture 会先解锁：PIN 取环境变量 `APPIUM_ANDROID_PIN` 或 `config/devices.yaml` 的 `android.lockscreenPin`，取不到且设备在锁屏时用例 skip 并说明原因，不要伪造通过。
 
 ## 执行
 

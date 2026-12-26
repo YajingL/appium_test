@@ -1,4 +1,4 @@
-"""Android 性能：应用冷启动耗时、亮屏耗时，阈值可用环境变量覆盖。"""
+"""Android 性能 0 级：核心路径耗时（应用冷启动、亮屏），阈值可用环境变量覆盖。"""
 
 import os
 import time
@@ -7,7 +7,7 @@ import pytest
 
 from platforms.android import device
 
-pytestmark = [pytest.mark.android, pytest.mark.performance, pytest.mark.level1]
+pytestmark = [pytest.mark.android, pytest.mark.performance, pytest.mark.level0]
 
 MAX_COLD_START_MS = int(os.environ.get("APPIUM_MAX_COLD_START_MS", "5000"))
 MAX_WAKE_MS = int(os.environ.get("APPIUM_MAX_WAKE_MS", "2000"))

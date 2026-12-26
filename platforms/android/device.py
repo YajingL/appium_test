@@ -213,15 +213,109 @@ def wifi_scan_ssids():
     return ssids
 
 
-def wifi_reconnect(ssid, timeout=30):
-    """关掉再开启 WLAN，等待自动重连回指定 SSID。"""
-    set_wlan(False)
+# ---------- 配置读取：业务应用、车联入口、可连接网络 ----------
+
+def business_packages():
+    """需要在用例前后清理数据的业务应用清单。"""
+    packages = get_device("android").get("businessPackages") or []
+    if not packages:
+        raise RuntimeError("config/devices.yaml 的 android.businessPackages 未配置")
+    return list(packages)
+
+
+def clear_app_data(package):
+    """清空应用数据（含登录态、协议同意记录），返回是否清理成功。"""
+    return "Success" in adb("shell", "pm", "clear", package)
+
+
+def car_app():
+    """返回荣耀车联的 (package, activity)。"""
+    config = get_device("android").get("carLink") or {}
+    package = config.get("package")
+    activity = config.get("activity")
+    if not package or not activity:
+        raise RuntimeError("config/devices.yaml 缺少 android.carLink 的 package / activity")
+    return package, activity
+
+
+def wifi_networks():
+    """可连接的 WLAN 列表，每项含 ssid / password / security。"""
+    networks = get_device("android").get("wifiNetworks") or []
+    if not networks:
+        raise RuntimeError("config/devices.yaml 的 android.wifiNetworks 未配置")
+    return list(networks)
+
+
+def wifi_network(ssid=None):
+    """按 ssid 取网络配置，不传则取第一条。"""
+    networks = wifi_networks()
+    if ssid is None:
+        return networks[0]
+    for network in networks:
+        if network.get("ssid") == ssid:
+            return network
+    raise RuntimeError(f"wifiNetworks 里没有 {ssid}，现有 {[n.get('ssid') for n in networks]}")
+
+
+# ---------- 功能 1 级：WLAN 连接与连接数据清理 ----------
+
+def wifi_saved_networks():
+    """已保存的 WLAN 列表，每项含 id / ssid / security。"""
+    output = adb("shell", "cmd", "wifi", "list-networks")
+    networks = []
+    for line in output.splitlines():
+        match = re.match(r"^\s*(\d+)\s+(.+?)\s+(\S+)\s*$", line)
+        if match:
+            networks.append({"id": match.group(1), "ssid": match.group(2), "security": match.group(3)})
+    return networks
+
+
+def wifi_forget(ssids=None):
+    """删除已保存的 WLAN。默认只删 wifiNetworks 里的测试网络，避免清掉用户其它网络。"""
+    targets = set(ssids) if ssids else {network.get("ssid") for network in wifi_networks()}
+    removed = []
+    for network in wifi_saved_networks():
+        if network["ssid"] in targets:
+            adb("shell", "cmd", "wifi", "forget-network", network["id"])
+            removed.append(network["ssid"])
+    return removed
+
+
+def wifi_connect(ssid, password=None, security="wpa2", timeout=40):
+    """连接指定网络并等待生效。"""
     set_wlan(True)
+    if password:
+        adb("shell", "cmd", "wifi", "connect-network", ssid, security, password)
+    else:
+        adb("shell", "cmd", "wifi", "connect-network", ssid, "open")
     deadline = time.time() + timeout
     while time.time() < deadline:
-        status = wifi_status()
-        if status["ssid"] == ssid:
+        if wifi_status()["ssid"] == ssid:
             return True
         time.sleep(2)
     return False
+
+
+# ---------- 蓝牙配对数据清理 ----------
+
+def bluetooth_forget_all():
+    """删除所有已配对设备；ROM 未开放解绑接口时抛错，而不是假装清干净。"""
+    bonds = bluetooth_bonded_devices()
+    if not bonds:
+        return []
+    if not get_bluetooth():
+        set_bluetooth(True)
+    for address in bonds:
+        for command in (
+            ("cmd", "bluetooth_manager", "unbond", address),
+            ("cmd", "bluetooth", "unpair", address),
+        ):
+            try:
+                adb("shell", *command)
+            except RuntimeError:
+                continue
+    remaining = bluetooth_bonded_devices()
+    if remaining:
+        raise RuntimeError(f"蓝牙配对未清除：{remaining}，当前 ROM 未开放 adb 解绑接口")
+    return bonds
 

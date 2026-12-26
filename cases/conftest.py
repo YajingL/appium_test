@@ -54,6 +54,19 @@ def driver(platform):
         drv.quit()
 
 
+@pytest.fixture(autouse=True)
+def _android_baseline(platform):
+    """Android 用例前后统一回到基线：桌面、清业务数据、关蓝牙并清配对、关 WLAN 并清测试网络。"""
+    if platform != "android":
+        yield
+        return
+    from platforms.android import business
+
+    business.reset_baseline()
+    yield
+    business.reset_baseline()
+
+
 @pytest.fixture()
 def airtest_device(platform):
     pytest.importorskip("airtest", reason="未安装 airtest，跳过图像识别用例")
