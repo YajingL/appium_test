@@ -5,7 +5,8 @@ import time
 
 import pytest
 
-from platforms.android import business, device, ui
+from platforms.android import device, ui
+from utils.driver_factory import for_vendor
 
 pytestmark = [pytest.mark.android, pytest.mark.performance, pytest.mark.level1]
 
@@ -14,10 +15,11 @@ MAX_TOGGLE_MS = int(os.environ.get("APPIUM_MAX_TOGGLE_MS", "8000"))
 
 
 def test_android_settings_query_time(driver):
-    business.open_settings(driver)
+    # 设置页导航与「更多连接」文案属于厂商布局，从当前设备的厂商业务模块取
+    vendor = for_vendor("android")
+    vendor.open_settings(driver)
     start = time.perf_counter()
-    # 「更多连接」是厂商设置页布局差异，文案从当前设备的厂商 business 取
-    found = ui.exists(driver, business.for_vendor().MORE_CONNECTIONS, timeout=10)
+    found = ui.exists(driver, vendor.MORE_CONNECTIONS, timeout=10)
     elapsed = (time.perf_counter() - start) * 1000
     assert found, "设置首页未找到「更多连接」，无法测量查询耗时"
     assert elapsed <= MAX_QUERY_MS, f"元素查询耗时 {elapsed:.0f}ms，超过阈值 {MAX_QUERY_MS}ms"

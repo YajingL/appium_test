@@ -3,55 +3,26 @@
 链路：两台都开 WLAN 与蓝牙 -> 荣耀控制中心开荣耀分享并同意弹窗 -> OPPO 控制中心开一加分享并同意弹窗
 -> 荣耀图库选照片点分享，识别并点击 OPPO 设备 -> OPPO 收通知点接收 -> 荣耀显示发送成功 -> OPPO 存储出现新照片。
 
-multi_device：需要 honor 与 oppo 同时在线，缺任一台跳过；不按 SN 参数化，只执行一次；
-两台设备的基线复位由本用例按 SN 自行执行（conftest 的自动 baseline 对 multi_device 不生效）。
+multi_device：需要 honor 与 oppo 同时在线，缺任一台跳过；不按 SN 参数化，只执行一次。
+基线复位与失败留证复用 conftest 的通用标准（baseline_reset / evidence），按 SN 逐台执行。
 """
-
-import contextlib
-import pathlib
 
 import pytest
 
-from platforms.android import business, device, ui
-from utils.driver_factory import create_driver, get_device, online_by_vendor
-
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+from platforms.android import device, ui
+from utils.driver_factory import create_driver, for_vendor, get_device, online_by_vendor
 
 pytestmark = [pytest.mark.android, pytest.mark.functional, pytest.mark.level2, pytest.mark.multi_device]
 
 
-def _dump_two_devices(drivers):
-    """失败时双机各留一份截图与控件树，按 SN 分目录，便于分清是哪一端的问题。"""
-    for drv in drivers:
-        if drv is None:
-            continue
-        sn = ui.serial_of(drv) or "unknown"
-        out_dir = ROOT / "reports" / "android" / sn
-        with contextlib.suppress(Exception):
-            ui.screenshot(drv, out_dir / "test_honor_oppo_share_photo.png")
-        with contextlib.suppress(Exception):
-            (out_dir / "test_honor_oppo_share_photo_page_source.xml").write_text(drv.page_source, encoding="utf-8")
-
-
-def _reset_two_devices(serials):
-    """用例结束逐台复位：回桌面、关蓝牙、关 WLAN，不把状态留给下一条用例。"""
-    for sn in serials:
-        with contextlib.suppress(Exception):
-            device.press_home(serial=sn)
-        with contextlib.suppress(Exception):
-            device.set_bluetooth(False, serial=sn)
-        with contextlib.suppress(Exception):
-            device.set_wlan(False, serial=sn)
-
-
-def test_honor_oppo_share_photo():
+def test_honor_oppo_share_photo(baseline_reset, evidence):
     online = online_by_vendor("android")
     if "honor" not in online or "oppo" not in online:
         pytest.skip(f"双机互传需要 honor 与 oppo 同时在线，当前在线厂商 {online or '无'}")
 
     honor_sn, oppo_sn = online["honor"], online["oppo"]
-    honor_business = business.for_vendor("honor")
-    oppo_business = business.for_vendor("oppo")
+    honor_business = for_vendor("android", "honor")
+    oppo_business = for_vendor("android", "oppo")
     # 分享面板显示的是对端设备名；未配置 shareName 时退化为按 SN 匹配
     target = get_device("android", oppo_sn).get("shareName") or oppo_sn
 
@@ -61,9 +32,9 @@ def test_honor_oppo_share_photo():
         device.set_bluetooth(True, serial=sn)
         device.unlock(serial=sn)
 
-    honor = create_driver("android", serial=honor_sn)
-    oppo = None
+    honor = oppo = None
     try:
+        honor = create_driver("android", serial=honor_sn)
         oppo = create_driver("android", serial=oppo_sn)
 
         honor_business.enable_share(honor)
@@ -81,11 +52,14 @@ def test_honor_oppo_share_photo():
         new_files = oppo_business.wait_new_photo(before, serial=oppo_sn)
         assert new_files, "OPPO 存储未出现新照片"
     except Exception:
-        _dump_two_devices((honor, oppo))
+        evidence((honor, oppo), "test_honor_oppo_share_photo")
         raise
     finally:
         for drv in (honor, oppo):
             if drv is not None:
                 with contextlib.suppress(Exception):
                     drv.quit()
-        _reset_two_devices((honor_sn, oppo_sn))
+        # 用例前后固定标准：两台各自复位
+        for sn in (honor_sn, oppo_sn):
+            with contextlib.suppress(Exception):
+                baseline_reset(sn)

@@ -2,7 +2,7 @@
 
 import pytest
 
-from platforms.android import business, device, honor_business
+from platforms.android import device, honor_business
 from utils.driver_factory import get_device
 
 pytestmark = [pytest.mark.android, pytest.mark.functional, pytest.mark.level1]
@@ -26,7 +26,7 @@ def test_android_wlan_connected_ssid():
     """按配置的 WLAN 连接后，读到的已连接名称应与系统状态一致，且能扫描到网络。"""
     network = device.wifi_network()
     try:
-        status = business.connect_configured_wifi(network["ssid"])
+        status = device.connect_configured_wifi(network["ssid"])
         assert status["ssid"] == network["ssid"], f"连接的 WLAN 名称不对：{status}"
         assert status["connected"] == status["ssid"], f"连接状态与 WifiInfo 不一致：{status}"
         assert device.wifi_scan_ssids(), "未扫描到任何 WLAN"
@@ -38,17 +38,17 @@ def test_android_wlan_reconnect():
     """清掉连接数据后重新连接配置网络，应能再次连回同一 SSID。"""
     network = device.wifi_network()
     try:
-        business.connect_configured_wifi(network["ssid"])
+        device.connect_configured_wifi(network["ssid"])
         device.set_wlan(False)
         device.wifi_forget([network["ssid"]])
-        assert business.connect_configured_wifi(network["ssid"])["ssid"] == network["ssid"], "重连后名称不一致"
+        assert device.connect_configured_wifi(network["ssid"])["ssid"] == network["ssid"], "重连后名称不一致"
     finally:
         device.set_wlan(False)
 
 
 def test_android_settings_about_phone(driver):
     """设置页下拉找到「关于手机」并进入，截图留证。"""
-    shot = business.about_phone(driver)
+    shot = honor_business.about_phone(driver)
     assert shot.exists() and shot.stat().st_size > 0, f"截图未落盘：{shot}"
     assert driver.current_package == get_device("android")["capabilities"].get("appium:appPackage"), (
         "点击后前台应用异常"

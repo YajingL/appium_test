@@ -1,5 +1,6 @@
 """按平台创建 Appium driver 或 Airtest device，启动参数统一来自 config/devices.yaml。"""
 
+import importlib
 import os
 import socket
 import subprocess
@@ -124,6 +125,23 @@ def online_by_vendor(platform):
         if vendor and vendor not in result:
             result[vendor] = serial
     return result
+
+
+def for_vendor(platform="android", vendor=None, serial=None):
+    """按厂商路由到 platforms/<platform>/<vendor>_business.py（如 honor_business.py / oppo_business.py）。
+
+    设备级 device.py 与通用 UI 级 ui.py 各厂商共用，厂商差异（开关文案、文件路径、
+    应用界面操作）只放在厂商业务模块里。vendor 不传时取该设备在 devices.yaml 的 vendor。
+    """
+    if vendor is None:
+        vendor = vendor_of(platform, serial or current_serial(platform))
+    if not vendor:
+        raise RuntimeError(f"config/devices.yaml 的 {platform}.devices 未配置 vendor，无法选择厂商业务模块")
+    module = f"platforms.{platform}.{vendor}_business"
+    try:
+        return importlib.import_module(module)
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(f"缺少厂商业务模块 {module.replace('.', '/')}.py") from exc
 
 
 def _is_placeholder(value):

@@ -109,18 +109,32 @@ def driver(platform):
 
 @pytest.fixture(autouse=True)
 def _android_baseline(request, platform):
-    """Android 用例前后统一回到基线：桌面、清业务数据、关蓝牙并清配对、关 WLAN 并清测试网络。
+    """Android 用例前后统一回到基线：回桌面、清业务数据、关蓝牙并清配对、关 WLAN 并清测试网络。
 
-    multi_device 用例同时操作多台设备，基线复位由用例自己按 SN 逐台执行，这里不代跑。
+    multi_device 用例同时操作多台设备，基线复位由用例按 SN 逐台调用 device.reset_baseline()。
     """
     if platform != "android" or request.node.get_closest_marker("multi_device"):
         yield
         return
-    from platforms.android import business
+    from platforms.android import device
 
-    business.reset_baseline()
+    device.reset_baseline()
     yield
-    business.reset_baseline()
+    device.reset_baseline()
+
+
+@pytest.fixture()
+def baseline_reset():
+    """用例执行前后的固定标准：返回复位函数，多机用例按 SN 逐台调用（不传 serial 复位当前设备）。"""
+    from platforms.android import device
+
+    return device.reset_baseline
+
+
+@pytest.fixture()
+def evidence():
+    """失败留证固定标准：返回留证函数，多机用例可一次把多台设备的截图与控件树按 SN 落盘。"""
+    return save_driver_evidence
 
 
 @pytest.fixture()
@@ -153,33 +167,45 @@ def _android_state():
     return "\n".join(parts)
 
 
-def _save_evidence(item, platform, serial, name):
-    """失败时落截图、控件树、设备状态，按平台 + 设备 SN 分目录，返回相对路径列表。"""
-    out_dir = REPORTS / platform / serial
-    out_dir.mkdir(parents=True, exist_ok=True)
-    saved = []
+def save_driver_evidence(drivers, name, platform="android"):
+    """把每台设备的截图与控件树按 SN 落盘到 reports/<平台>/<SN>/，返回相对路径列表。
 
-    driver = item.funcargs.get("driver")
-    if driver is not None:
+    单机用例的自动留证与多机协同用例共用同一套标准，多机时能分清是哪一端出的问题。
+    """
+    saved = []
+    for drv in drivers:
+        if drv is None:
+            continue
+        sn = (drv.capabilities or {}).get("appium:deviceName") or "unknown"
+        out_dir = REPORTS / platform / sn
+        out_dir.mkdir(parents=True, exist_ok=True)
         try:
             shot = out_dir / f"{name}.png"
-            driver.save_screenshot(str(shot))
+            drv.save_screenshot(str(shot))
             saved.append(shot)
         except Exception:  # 抓取失败不能覆盖原始断言错误
             pass
         try:
             source = out_dir / f"{name}_page_source.xml"
-            source.write_text(driver.page_source, encoding="utf-8")
+            source.write_text(drv.page_source, encoding="utf-8")
             saved.append(source)
         except Exception:
             pass
+    return [str(path.relative_to(ROOT)) for path in saved]
+
+
+def _save_evidence(item, platform, serial, name):
+    """失败时落截图、控件树、设备状态，按平台 + 设备 SN 分目录，返回相对路径列表。"""
+    out_dir = REPORTS / platform / serial
+    out_dir.mkdir(parents=True, exist_ok=True)
+    saved = list(save_driver_evidence([item.funcargs.get("driver")], name, platform))
 
     device = item.funcargs.get("airtest_device")
     if device is not None:
         try:
             shot = out_dir / f"{name}.png"
             device.snapshot(str(shot))
-            saved.append(shot)
+            saved.append(str(shot.relative_to(ROOT)))
         except Exception:
             pass
 
@@ -187,11 +213,11 @@ def _save_evidence(item, platform, serial, name):
         try:
             state = out_dir / f"{name}_device_state.txt"
             state.write_text(_android_state(), encoding="utf-8")
-            saved.append(state)
+            saved.append(str(state.relative_to(ROOT)))
         except Exception:
             pass
 
-    return [str(path.relative_to(ROOT)) for path in saved]
+    return saved
 
 
 def _reason(text):

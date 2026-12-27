@@ -174,9 +174,9 @@ def unlock(pin=None, serial=None):
 
 # ---------- 功能：蓝牙扫描、WLAN 状态 ----------
 
-def bluetooth_bonded_devices():
+def bluetooth_bonded_devices(serial=None):
     """读取 dumpsys 中已配对设备地址列表；该设备无配对项时返回空列表。"""
-    output = adb("shell", "dumpsys", "bluetooth_manager")
+    output = adb("shell", "dumpsys", "bluetooth_manager", serial=serial)
     devices, in_block = [], False
     for line in output.splitlines():
         if "Bonded devices:" in line:
@@ -192,9 +192,9 @@ def bluetooth_bonded_devices():
     return devices
 
 
-def wifi_status():
+def wifi_status(serial=None):
     """返回 {'enabled': bool, 'ssid': str|None, 'connected': str|None}。"""
-    output = adb("shell", "cmd", "wifi", "status")
+    output = adb("shell", "cmd", "wifi", "status", serial=serial)
     enabled = "Wifi is enabled" in output
     match = re.search(r'WifiInfo: SSID: "([^"]+)"', output)
     connected = re.search(r'Wifi is connected to "([^"]+)"', output)
@@ -205,9 +205,9 @@ def wifi_status():
     }
 
 
-def wifi_scan_ssids():
+def wifi_scan_ssids(serial=None):
     """返回扫描到的 SSID 列表（去重，过滤隐藏项）。"""
-    output = adb("shell", "cmd", "wifi", "list-scan-results")
+    output = adb("shell", "cmd", "wifi", "list-scan-results", serial=serial)
     ssids = []
     for line in output.splitlines()[1:]:
         parts = line.split()
@@ -231,9 +231,14 @@ def business_packages():
     return list(packages)
 
 
-def clear_app_data(package):
+def clear_app_data(package, serial=None):
     """清空应用数据（含登录态、协议同意记录），返回是否清理成功。"""
-    return "Success" in adb("shell", "pm", "clear", package)
+    return "Success" in adb("shell", "pm", "clear", package, serial=serial)
+
+
+def clear_business_data(serial=None):
+    """清理配置里所有业务应用的数据，返回被清理的包名列表。"""
+    return [package for package in business_packages() if clear_app_data(package, serial)]
 
 
 def car_app():
@@ -267,9 +272,9 @@ def wifi_network(ssid=None):
 
 # ---------- 功能 1 级：WLAN 连接与连接数据清理 ----------
 
-def wifi_saved_networks():
+def wifi_saved_networks(serial=None):
     """已保存的 WLAN 列表，每项含 id / ssid / security。"""
-    output = adb("shell", "cmd", "wifi", "list-networks")
+    output = adb("shell", "cmd", "wifi", "list-networks", serial=serial)
     networks = []
     for line in output.splitlines():
         match = re.match(r"^\s*(\d+)\s+(.+?)\s+(\S+)\s*$", line)
@@ -278,52 +283,82 @@ def wifi_saved_networks():
     return networks
 
 
-def wifi_forget(ssids=None):
+def wifi_forget(ssids=None, serial=None):
     """删除已保存的 WLAN。默认只删 wifiNetworks 里的测试网络，避免清掉用户其它网络。"""
     targets = set(ssids) if ssids else {network.get("ssid") for network in wifi_networks()}
     removed = []
-    for network in wifi_saved_networks():
+    for network in wifi_saved_networks(serial):
         if network["ssid"] in targets:
-            adb("shell", "cmd", "wifi", "forget-network", network["id"])
+            adb("shell", "cmd", "wifi", "forget-network", network["id"], serial=serial)
             removed.append(network["ssid"])
     return removed
 
 
-def wifi_connect(ssid, password=None, security="wpa2", timeout=40):
+def wifi_connect(ssid, password=None, security="wpa2", timeout=40, serial=None):
     """连接指定网络并等待生效。"""
-    set_wlan(True)
+    set_wlan(True, serial)
     if password:
-        adb("shell", "cmd", "wifi", "connect-network", ssid, security, password)
+        adb("shell", "cmd", "wifi", "connect-network", ssid, security, password, serial=serial)
     else:
-        adb("shell", "cmd", "wifi", "connect-network", ssid, "open")
+        adb("shell", "cmd", "wifi", "connect-network", ssid, "open", serial=serial)
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if wifi_status()["ssid"] == ssid:
+        if wifi_status(serial)["ssid"] == ssid:
             return True
         time.sleep(2)
     return False
 
 
+def connect_configured_wifi(ssid=None, serial=None):
+    """按 wifiNetworks 配置连接网络，返回连接后的状态（通用能力，各厂商同一套实现）。"""
+    network = wifi_network(ssid)
+    if not wifi_connect(network["ssid"], network.get("password"), network.get("security", "wpa2"), serial=serial):
+        raise AssertionError(f"WLAN 未能连接到 {network['ssid']}")
+    return wifi_status(serial)
+
+
 # ---------- 蓝牙配对数据清理 ----------
 
-def bluetooth_forget_all():
+def bluetooth_forget_all(serial=None):
     """删除所有已配对设备；ROM 未开放解绑接口时抛错，而不是假装清干净。"""
-    bonds = bluetooth_bonded_devices()
+    bonds = bluetooth_bonded_devices(serial)
     if not bonds:
         return []
-    if not get_bluetooth():
-        set_bluetooth(True)
+    if not get_bluetooth(serial):
+        set_bluetooth(True, serial)
     for address in bonds:
         for command in (
             ("cmd", "bluetooth_manager", "unbond", address),
             ("cmd", "bluetooth", "unpair", address),
         ):
             try:
-                adb("shell", *command)
+                adb("shell", *command, serial=serial)
             except RuntimeError:
                 continue
-    remaining = bluetooth_bonded_devices()
+    remaining = bluetooth_bonded_devices(serial)
     if remaining:
         raise RuntimeError(f"蓝牙配对未清除：{remaining}，当前 ROM 未开放 adb 解绑接口")
     return bonds
+
+
+# ---------- 用例基线：执行前后统一状态 ----------
+
+def reset_baseline(serial=None):
+    """用例执行前后的固定标准状态，各厂商、单机双机通用。
+
+    回桌面 -> 清业务应用数据 -> 关蓝牙并清配对 -> 关 WLAN 并清测试网络。
+    用例开始前与结束后各调用一次，保证每条用例起点一致、结束后不留脏数据。
+    """
+    screen_on(serial)
+    press_home(serial)
+    result = {"apps": clear_business_data(serial)}
+
+    if get_bluetooth(serial):
+        set_bluetooth(False, serial)
+    result["bluetooth_bonds"] = bluetooth_forget_all(serial)
+
+    if get_wlan(serial):
+        set_wlan(False, serial)
+    result["wifi_forgotten"] = wifi_forget(serial=serial)
+    return result
 

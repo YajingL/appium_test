@@ -1,8 +1,8 @@
-"""荣耀厂商业务流：荣耀分享开关、图库选择照片分享、发送成功校验。
+"""荣耀厂商业务流：设置页导航、关于手机、荣耀车联、荣耀分享与图库互传。
 
-设备级 adb 与 UI 级定位/点击/滑动全部复用 device.py / ui.py，本模块只放荣耀特有的
-入口、文案与流程（业务知识集中在厂商模块，不写进 devices.yaml）。
-devices.yaml 中 vendor: honor 的设备由 business.for_vendor() 路由到这里。
+设备级能力来自 device.py，通用 UI 能力来自 ui.py；本模块只放荣耀特有的入口、文案与流程
+（业务知识不写进 devices.yaml）。devices.yaml 中 vendor: honor 的设备由
+utils.driver_factory.for_vendor() 路由到这里。
 
 真机已确认的控件事实（荣耀 MagicOS）：
 - 控制中心荣耀分享开关 content-desc 形如「荣耀分享,已关闭」，点击后变「已开启」，需 contains 匹配。
@@ -10,10 +10,12 @@ devices.yaml 中 vendor: honor 的设备由 business.for_vendor() 路由到这�
 - 分享面板内嵌荣耀分享组件（包 com.hihonor.android.instantshare），对端设备以设备名图标出现。
 """
 
+import pathlib
 import time
 
 from platforms.android import device, ui
 
+REPORTS = pathlib.Path(__file__).resolve().parents[2] / "reports"
 GALLERY_PACKAGE = "com.hihonor.photos"
 GALLERY_ACTIVITY = "com.hihonor.gallery.app.GalleryMain"
 SHARE_SWITCH = ("荣耀分享",)
@@ -24,6 +26,23 @@ SEND_SUCCESS = ("发送成功", "已发送", "发送完成")
 # 测试照片固定放相机目录并触发媒体扫描，图库才能索引到
 TEST_PHOTO_DIR = "/sdcard/DCIM/Camera"
 
+
+# ---------- 系统设置导航（荣耀设置页布局） ----------
+
+def open_settings(driver):
+    """打开系统设置首页。"""
+    package, activity = device.app_component()
+    return ui.launch(driver, package, activity)
+
+
+def about_phone(driver):
+    """设置 -> 关于手机，返回截图路径（按设备 SN 分目录）。"""
+    open_settings(driver)
+    ui.tap(driver, ABOUT_PHONE, max_swipes=6)
+    return ui.screenshot(driver, REPORTS / "android" / (ui.serial_of(driver) or "unknown") / "about_phone.png")
+
+
+# ---------- 荣耀分享与图库互传 ----------
 
 def enable_share(driver):
     """下拉控制中心打开荣耀分享开关，并依次同意随后出现的协议/权限弹窗。"""
@@ -78,6 +97,7 @@ def wait_send_success(driver, timeout=120):
 # ---------- 荣耀车联：设置入口、首次同意与注销（荣耀专属业务，只放在本模块） ----------
 
 MORE_CONNECTIONS = ("更多连接",)
+ABOUT_PHONE = ("关于手机", "About phone")
 CAR_ENTRY = ("荣耀车联",)
 AGREE = ("同意",)
 # 首次安装是「欢迎使用」隐私弹窗，协议更新后是「变更通知」弹窗，两者都要认
@@ -88,12 +108,6 @@ SETTINGS_ENTRY = ("设置",)
 ABOUT_ENTRY = ("关于",)
 STOP_SERVICE_ENTRY = ("停止荣耀车联服务",)
 STOP_SERVICE_CONFIRM = ("停止服务", "同意")
-
-
-def open_settings(driver):
-    """打开系统设置首页。"""
-    package, activity = device.app_component()
-    return ui.launch(driver, package, activity)
 
 
 def open_more_connections(driver):

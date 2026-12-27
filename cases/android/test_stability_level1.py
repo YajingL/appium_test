@@ -8,7 +8,7 @@ import os
 import pytest
 
 from cases.stress import run_rounds
-from platforms.android import business, device
+from platforms.android import device
 
 pytestmark = [pytest.mark.android, pytest.mark.stability, pytest.mark.level1]
 
@@ -26,7 +26,7 @@ def _ssid_once():
     """基线复位会清掉测试网络，每轮先按配置连上再校验名称。"""
     network = device.wifi_network()
     if device.wifi_status()["ssid"] != network["ssid"]:
-        business.connect_configured_wifi(network["ssid"])
+        device.connect_configured_wifi(network["ssid"])
     status = device.wifi_status()
     return status["ssid"] == network["ssid"] and status["connected"] == status["ssid"]
 

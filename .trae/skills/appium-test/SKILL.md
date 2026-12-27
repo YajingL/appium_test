@@ -28,7 +28,6 @@ appium_test/
 ├── config/devices.yaml               # 设备与启动参数，换设备只改这里
 ├── utils/driver_factory.py           # 唯一 driver 出口：按平台返回 Appium driver / Airtest device，含前置校验
 ├── platforms/<平台>/ui.py            # 通用 UI 能力：拉起、清数据、点击、输入、存在判断、滚动、滑动、截图、图像识别
-├── platforms/<平台>/business.py      # 业务公共层：for_vendor() 厂商路由、通用导航、基线复位
 ├── platforms/<平台>/<vendor>_business.py  # 厂商业务（如 honor_business.py / oppo_business.py）：开关文案、文件路径、应用界面操作
 ├── platforms/<平台>/device.py        # 该平台设备级操作（蓝牙、WLAN 等系统接口）
 ├── cases/                            # pytest 用例，按平台目录分层
@@ -36,7 +35,7 @@ appium_test/
 └── reports/                          # 产物，勿提交
 ```
 
-driver 只从 `utils/driver_factory.py` 取，不在用例里直接 `webdriver.Remote`。各平台差异明显，不集中到公共工具里：UI 级放 `platforms/<平台>/ui.py`，业务流放 `platforms/<平台>/business.py`，设备级放 `platforms/<平台>/device.py`，四个平台各一套，互不引用。
+driver 只从 `utils/driver_factory.py` 取，不在用例里直接 `webdriver.Remote`。各平台差异明显，不集中到公共工具里：UI 级放 `platforms/<平台>/ui.py`，设备级放 `platforms/<平台>/device.py`，厂商业务流放 `platforms/<平台>/<vendor>_business.py`（由 `utils/driver_factory.py` 的 `for_vendor()` 路由），四个平台各一套，互不引用。
 
 ```bash
 pip install -r requirements.txt
@@ -70,7 +69,7 @@ android:
       # shareName: 分享面板里这台设备显示的对端名称，不填则用 SN 匹配
 ```
 
-- `devices` 列表只放基本设备信息：`serial`、`vendor`（honor / oppo，决定 `business.for_vendor()` 路由到哪个厂商模块）、可选 `shareName`、可选 `capabilities` 覆盖。业务文案与文件路径不写进 yaml，放对应 `platforms/android/<vendor>_business.py`。
+- `devices` 列表只放基本设备信息：`serial`、`vendor`（honor / oppo，决定 `for_vendor()` 路由到哪个厂商模块）、可选 `shareName`、可选 `capabilities` 覆盖。业务文案与文件路径不写进 yaml，放对应 `platforms/android/<vendor>_business.py`。
 - `driver_factory.online_serials(platform)` 用 `adb devices` 过滤出在线设备，只把在线 SN 参数化进用例；配置了 3 台只识别 2 台，就只跑这 2 台，第三台不出现在报告里。
 - `get_device(platform, serial)` 返回「公共模板 + 指定 SN 覆盖」的合并视图并注入 `appium:deviceName`（iOS 注入 `appium:udid`）；`create_driver(platform, serial)` 可同时为两台设备各建一个 driver，双机用例靠它并行持有两个会话。
 - `device.py` 的设备级函数都接受可选 `serial=`（不传取当前上下文设备）；UI 侧用 `ui.serial_of(driver)` 从会话反解 SN，双机操作时 adb 不会打错设备。
@@ -84,9 +83,9 @@ Airtest 连接串：`Android://127.0.0.1:5037/<serial>`、`iOS://<udid>`、`Wind
 
 | 文件 | 职责 | 不该出现的东西 |
 | --- | --- | --- |
-| `ui.py` | 通用 UI 能力：拉起应用、清理业务数据、点击、输入文本、判断元素存在、滚动、滑动、截图、图像识别 | 具体页面的业务文案与流程 |
-| `business.py` | 业务动作：设置页导航、荣耀车联同意/注销、按配置连 WLAN、用例基线复位 | 断言与 marker |
-| `device.py` | 设备级系统接口（adb / simctl / PowerShell / rfkill） | UI 交互 |
+| `ui.py` | 通用 UI 能力：拉起应用、点击、输入文本、判断元素存在、滚动、滑动、截图、图像识别 | 具体页面的业务文案与流程 |
+| `<vendor>_business.py` | 厂商业务动作：设置页导航、关于手机、荣耀车联、荣耀/一加分享与互传 | 断言与 marker |
+| `device.py` | 设备级系统接口（adb / simctl / PowerShell / rfkill），含通用 WLAN 连接、清业务数据、基线复位 | UI 交互 |
 
 - Android：`ui.py` 用 xpath 文本或 `content-desc` 定位，滚动用 `mobile: swipeGesture`（`driver.swipe` 已废弃），拉起用 `mobile: startActivity`（客户端 6.x 未暴露 `start_activity`），回桌面用 `mobile: pressKey` 的 `KEYCODE_HOME`；元素在定位后可能被页面重建，`_click` 捕获 `StaleElementReferenceException` 后重新定位再点。
 - iOS：`ui.py` 用 `accessibility_id`，其次 `-ios predicate string`。
@@ -97,7 +96,7 @@ Airtest 连接串：`Android://127.0.0.1:5037/<serial>`、`iOS://<udid>`、`Wind
 
 图像识别是兜底：WebView、自绘控件、跨进程弹窗取不到控件树时才用（`ui.match_image`）。模板图放 `assets/`，命名 `<平台>_<页面>_<元素>.png`，分辨率与目标设备一致；识别阈值默认 0.8，失败时先把当前截图存 `reports/` 再判定。
 
-业务动作只写在 `business.py`，用例通过 `business` 组合流程、自己做断言；`ui.py` 保持通用，换业务不换 UI 层。
+厂商业务动作只写在 `platforms/android/<vendor>_business.py`，用例用 `for_vendor()` 取到当前设备的厂商模块再组合流程、自己做断言；`ui.py` 与 `device.py` 各厂商共用，换业务不换底层。
 
 ## 设备级操作
 
@@ -134,7 +133,9 @@ cases/<平台>/
 
 ## 用例基线复位
 
-Android 每条用例执行前与结束后都调用 `platforms/android/business.py` 的 `reset_baseline()`（由 `cases/conftest.py` 的 autouse fixture `_android_baseline` 触发）：回桌面 → `pm clear` 业务应用数据 → 关蓝牙并清配对 → 关 WLAN 并清测试网络。新增需要清数据的业务应用，加进 `config/devices.yaml` 的 `android.businessPackages`，不要在用例里写死包名。
+Android 每条用例执行前与结束后都走同一套固定标准：`platforms/android/device.py` 的 `reset_baseline(serial=None)`，由 `cases/conftest.py` 的 autouse fixture `_android_baseline` 自动触发（单机不传 SN 即当前设备）：回桌面 → `pm clear` 业务应用数据 → 关蓝牙并清配对 → 关 WLAN 并清测试网络。新增需要清数据的业务应用，加进 `config/devices.yaml` 的 `android.businessPackages`，不要在用例里写死包名。
+
+多机协同用例（`multi_device` marker）不走自动基线，改用 conftest 的两个通用 fixture，按 SN 逐台执行同一套标准：`baseline_reset`（返回 `device.reset_baseline`，`baseline_reset(sn)` 复位指定设备）、`evidence`（返回 `save_driver_evidence`，`evidence((drv_a, drv_b), "用例名")` 把每台设备的截图与控件树按 SN 落盘）。
 
 `config/devices.yaml` 的 `android.wifiNetworks` 放可连接的网络（`ssid` / `password` / `security`），可配多个：用例按 `ssid` 取密码连接（`device.wifi_network("Xiaomi_46DC")`），需要切换网络时指定另一个 `ssid`。基线只清 `wifiNetworks` 里列出的测试网络，不动用户其它已保存网络。
 
@@ -149,7 +150,7 @@ Android 每条用例执行前与结束后都调用 `platforms/android/business.p
 | 功能 1 级 | 蓝牙扫描列表 | 开蓝牙后 `bluetooth_bonded_devices()` 返回可解析地址列表，无配对设备时 skip 并写明原因 |
 | 功能 1 级 | WLAN 已连接名称 | 按 `wifiNetworks` 连接后 `WifiInfo: SSID` 与 `Wifi is connected to` 一致，扫描列表非空 |
 | 功能 1 级 | WLAN 重连 | 关 WLAN、删连接数据后按配置重连，SSID 不变 |
-| 功能 1 级 | 设置页找「关于手机」 | 下拉定位到条目、点击、截图落盘（`reports/android/about_phone.png`），前台包名不变 |
+| 功能 1 级 | 设置页找「关于手机」 | 下拉定位到条目、点击、截图落盘（`reports/android/<SN>/about_phone.png`），前台包名不变 |
 | 功能 1 级 | 首次同意荣耀车辆服务 | 设置 → 更多连接 → 荣耀车联 →「同意」→ 权限弹窗「确定」，结束不再显示协议弹窗 |
 | 功能 1 级 | 注销荣耀车联服务 | 三个点 → 设置 → 关于 → 停止荣耀车联服务 →「停止服务」，重启后重新要求同意 |
 | 功能 1 级 | 注销后需重新同意 | 同意 → 注销 → 再次进入仍弹协议，证明服务确实停止 |
@@ -159,7 +160,7 @@ Android 每条用例执行前与结束后都调用 `platforms/android/business.p
 | 性能 1 级 | 元素查询、打开蓝牙耗时 | 定位「更多连接」耗时、`set_bluetooth(True)` 耗时不超过阈值 |
 | 性能 2 级 | 重复冷启动 / 亮灭屏 | 平均耗时不超过阈值，抖动 `(max-min)/avg` 不超过 `APPIUM_PERF_JITTER` |
 
-设备级用例不请求 `driver` fixture，直接调 `platforms/android/device.py`；UI 级用例通过 `driver` fixture 拿会话，业务流程走 `platforms/android/business.py`。`driver` fixture 会先解锁：PIN 取环境变量 `APPIUM_ANDROID_PIN` 或 `config/devices.yaml` 的 `android.lockscreenPin`，取不到且设备在锁屏时用例 skip 并说明原因，不要伪造通过。
+设备级用例不请求 `driver` fixture，直接调 `platforms/android/device.py`；UI 级用例通过 `driver` fixture 拿会话，业务流程走 `for_vendor()` 取到的厂商模块。`driver` fixture 会先解锁：PIN 取环境变量 `APPIUM_ANDROID_PIN` 或 `config/devices.yaml` 的 `android.lockscreenPin`，取不到且设备在锁屏时用例 skip 并说明原因，不要伪造通过。
 
 ## 执行
 
@@ -174,7 +175,7 @@ pytest cases/android -m "functional and level2"      # 双机互传：honor + op
 pytest cases/android -m level0 -n 2 --dist loadgroup # 多台在线设备并行（worker 数 = 在线设备数）
 ```
 
-多机协同用例（如 `cases/android/test_functional_level2.py` 双机互传）打 `multi_device` marker：不按 SN 参数化、一轮只跑一次，conftest 的自动基线复位对它不生效，由用例按 SN 逐台复位；双机 driver 用 `create_driver("android", serial=...)` 分别创建，失败时两台各存一份截图与控件树到 `reports/android/<SN>/`。荣耀端链路（荣耀分享开关、图库分享面板）已实测；OPPO 端的开关文案、接收按钮与接收目录需在 OPPO 真机联调后校准 `oppo_business.py` 的常量。
+多机协同用例（如 `cases/android/test_functional_level2.py` 双机互传）打 `multi_device` marker：不按 SN 参数化、一轮只跑一次，conftest 的自动基线复位对它不生效，改用 `baseline_reset` 与 `evidence` 两个通用 fixture 按 SN 逐台复位与留证；双机 driver 用 `create_driver("android", serial=...)` 分别创建，失败时两台各存一份截图与控件树到 `reports/android/<SN>/`。荣耀端链路（荣耀分享开关、图库分享面板）已实测；OPPO 端的开关文案、接收按钮与接收目录需在 OPPO 真机联调后校准 `oppo_business.py` 的常量。
 
 `-m` 可任意组合平台 / 类别 / 等级三组 marker；要精确到单条用例仍用 `-k`。压测前先确认设备在线，稳定性能耗时会改变真实设备状态，本地自检可用 `APPIUM_STRESS_ROUNDS=3` 缩短。
 

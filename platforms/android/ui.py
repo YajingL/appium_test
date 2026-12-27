@@ -49,13 +49,6 @@ def launch(driver, package, activity=None):
     return package
 
 
-def clear_business_data():
-    """清理配置里所有业务应用的数据，返回被清理的包名列表。"""
-    from platforms.android import device
-
-    return [package for package in device.business_packages() if device.clear_app_data(package)]
-
-
 def home(driver):
     """回到桌面。"""
     driver.execute_script("mobile: pressKey", {"keycode": HOME_KEYCODE})

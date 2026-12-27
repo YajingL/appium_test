@@ -1,8 +1,8 @@
 """OPPO 厂商业务流：一加分享开关、接收对端文件、校验存储里的新照片。
 
-设备级 adb 与 UI 级定位/点击/滑动全部复用 device.py / ui.py，本模块只放 OPPO 特有的
-入口、文案与流程（业务知识集中在厂商模块，不写进 devices.yaml）。
-devices.yaml 中 vendor: oppo 的设备由 business.for_vendor() 路由到这里。
+设备级能力来自 device.py，通用 UI 能力来自 ui.py；本模块只放 OPPO 特有的入口、文案与
+流程（业务知识不写进 devices.yaml）。devices.yaml 中 vendor: oppo 的设备由
+utils.driver_factory.for_vendor() 路由到这里。
 
 注意：OPPO 真机暂未联调，SHARE_SWITCH / RECEIVE_CONFIRM / RECEIVE_DIRS 需在真机上校准。
 """
